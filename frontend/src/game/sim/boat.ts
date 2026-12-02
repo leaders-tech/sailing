@@ -1,0 +1,263 @@
+/*
+Sailing yacht physics: apparent wind, sail lift and drag, keel and rudder, hull resistance,
+heel, and motor. Pure TypeScript with no rendering, so it can run in tests and on a server.
+Edit this file to change how the boat behaves. Tune numbers per boat in yachts.ts instead.
+
+Frames: world X = east, world Z = south, heading = radians clockwise from north.
+Body frame: f = forward, r = starboard (right). Heel > 0 means starboard side down.
+*/
+
+import { clamp, DEG, lerp, smoothstep, wrapPi } from "./math";
+import type { SailSpec, YachtSpec } from "./yachts";
+
+const RHO_AIR = 1.2;
+const RHO_WATER = 1025;
+const G = 9.81;
+
+export interface BoatControls {
+  /** Rudder angle in radians, positive turns the boat to starboard (clockwise). */
+  rudder: number;
+  /** 0 = sheet fully trimmed in, 1 = fully eased out. */
+  mainSheet: number;
+  jibSheet: number;
+  /** -1 .. 1 motor throttle, used only when motorOn. */
+  throttle: number;
+  motorOn: boolean;
+}
+
+export type SailState = "luffing" | "good" | "stalled" | "eased";
+
+export interface SailResult {
+  /** Signed sail angle from centreline, radians: + means sail is out to starboard. */
+  angle: number;
+  /** Angle of attack, radians (0 .. PI/2). */
+  aoa: number;
+  state: SailState;
+  driveForce: number;
+  sideForce: number;
+}
+
+export interface BoatState {
+  x: number;
+  z: number;
+  heading: number;
+  u: number; // forward speed, m/s
+  v: number; // sideways speed, m/s (+ = drifting to starboard)
+  yawRate: number; // rad/s, + = turning clockwise
+  heel: number; // rad
+  heelRate: number;
+}
+
+export interface ApparentWind {
+  speed: number;
+  /** Signed angle the apparent wind comes from, relative to the bow. + = from starboard. */
+  angle: number;
+}
+
+export interface SailForces {
+  forward: number;
+  side: number;
+  heelMoment: number;
+  yawMoment: number;
+  main: SailResult;
+  jib: SailResult;
+  apparent: ApparentWind;
+}
+
+export function createBoatState(x = 0, z = 0, heading = 0): BoatState {
+  return { x, z, heading, u: 0, v: 0, yawRate: 0, heel: 0, heelRate: 0 };
+}
+
+/** Lift coefficient for a soft sail at angle of attack `aoa` (0 .. PI/2). */
+export function sailLift(aoa: number, spec: SailSpec): number {
+  const stall = spec.stallAngle * DEG;
+  const attached = spec.maxLift * Math.sin(Math.min(aoa / stall, 1) * Math.PI * 0.5);
+  const flatPlate = 1.05 * Math.sin(2 * aoa);
+  return lerp(attached, flatPlate, smoothstep(stall, stall + 18 * DEG, aoa));
+}
+
+/** Drag coefficient for a sail: small when flowing, large when flat across the wind. */
+export function sailDrag(aoa: number, lift: number): number {
+  const s = Math.sin(aoa);
+  return 0.03 + 1.25 * s * s + 0.045 * lift * lift;
+}
+
+/**
+ * Air force on one sail, in the body frame.
+ * `awF`, `awR`: air velocity relative to the boat (where the air moves to).
+ */
+export function sailForce(awF: number, awR: number, sheet: number, spec: SailSpec, heel: number, area = spec.area): SailResult {
+  const aws = Math.hypot(awF, awR);
+  if (aws < 0.01) return { angle: 0, aoa: 0, state: "luffing", driveForce: 0, sideForce: 0 };
+  const ux = awF / aws;
+  const uy = awR / aws;
+  // The sail goes to leeward: the side the air moves toward.
+  const leeward = awR <= 0 ? -1 : 1;
+  // Angle at which the sail would just stream with the wind (no force but drag).
+  const freeAngle = Math.atan2(Math.abs(awR), -awF);
+  const maxAngle = lerp(spec.minAngle, spec.maxAngle, clamp(sheet, 0, 1)) * DEG;
+  const angle = Math.min(maxAngle, freeAngle);
+  let aoa = freeAngle - angle;
+  if (aoa > Math.PI / 2) aoa = Math.PI - aoa;
+
+  // Chord points aft and to leeward; normal points through the sail from windward to leeward.
+  const cF = -Math.cos(angle);
+  const cR = leeward * Math.sin(angle);
+  let nF = -cR;
+  let nR = cF;
+  if (nF * ux + nR * uy < 0) {
+    nF = -nF;
+    nR = -nR;
+  }
+  let lF = -uy;
+  let lR = ux;
+  if (lF * nF + lR * nR < 0) {
+    lF = -lF;
+    lR = -lR;
+  }
+
+  const cl = sailLift(aoa, spec);
+  const cd = sailDrag(aoa, cl);
+  const cosHeel = Math.cos(heel);
+  const q = 0.5 * RHO_AIR * aws * aws * area * cosHeel * cosHeel;
+  const fF = q * (cl * lF + cd * ux);
+  const fR = q * (cl * lR + cd * uy);
+
+  const stall = spec.stallAngle * DEG;
+  let state: SailState = "good";
+  if (aoa < 4 * DEG) state = sheet > 0.97 && freeAngle > maxAngle ? "eased" : "luffing";
+  else if (aoa > stall + 6 * DEG) state = freeAngle > 100 * DEG ? "good" : "stalled";
+  return { angle: angle * leeward, aoa, state, driveForce: fF, sideForce: fR };
+}
+
+/** Best sheet setting to hold a target angle of attack, used by auto-trim and bots. */
+export function idealSheet(awF: number, awR: number, spec: SailSpec, targetAoaDeg = spec.stallAngle * 0.7): number {
+  const freeAngle = Math.atan2(Math.abs(awR), -awF) / DEG;
+  const want = freeAngle - targetAoaDeg;
+  return clamp((want - spec.minAngle) / (spec.maxAngle - spec.minAngle), 0, 1);
+}
+
+export function apparentWind(state: BoatState, windFrom: number, windSpeed: number) {
+  const sinH = Math.sin(state.heading);
+  const cosH = Math.cos(state.heading);
+  // World velocities (x east, z south).
+  const windVx = -Math.sin(windFrom) * windSpeed;
+  const windVz = Math.cos(windFrom) * windSpeed;
+  const boatVx = state.u * sinH + state.v * cosH;
+  const boatVz = -state.u * cosH + state.v * sinH;
+  const ax = windVx - boatVx;
+  const az = windVz - boatVz;
+  // Body components: forward = (sinH, -cosH), right = (cosH, sinH).
+  const awF = ax * sinH - az * cosH;
+  const awR = ax * cosH + az * sinH;
+  return { awF, awR, speed: Math.hypot(awF, awR), angle: Math.atan2(-awR, -awF) };
+}
+
+export function computeSailForces(spec: YachtSpec, state: BoatState, controls: BoatControls, windFrom: number, windSpeed: number): SailForces {
+  const aw = apparentWind(state, windFrom, windSpeed);
+  const main = sailForce(aw.awF, aw.awR, controls.mainSheet, spec.main, state.heel);
+  // The main blankets the jib when sailing almost dead downwind.
+  const jibShadow = 1 - 0.75 * smoothstep(140 * DEG, 170 * DEG, Math.abs(aw.angle));
+  const jib = sailForce(aw.awF, aw.awR, controls.jibSheet, spec.jib, state.heel, spec.jib.area * jibShadow);
+
+  // Hull and rig windage.
+  const windage = 0.5 * RHO_AIR * 0.9 * 3.2 * aw.speed;
+  const forward = main.driveForce + jib.driveForce + windage * aw.awF;
+  const side = main.sideForce + jib.sideForce + windage * aw.awR;
+  const heelMoment = main.sideForce * (spec.main.ceHeight + 0.7) + jib.sideForce * (spec.jib.ceHeight + 0.7);
+  const yawMoment = main.sideForce * spec.main.ceX + jib.sideForce * spec.jib.ceX;
+  return { forward, side, heelMoment, yawMoment, main, jib, apparent: { speed: aw.speed, angle: aw.angle } };
+}
+
+/** Righting arm GZ (m) for a heel angle. Stability fades and vanishes near 125°. */
+export function rightingArm(spec: YachtSpec, heel: number): number {
+  const a = Math.abs(heel);
+  const gz = spec.gm * Math.sin(a) * (1 - Math.pow(a / (125 * DEG), 2) * 0.9);
+  return Math.sign(heel) * gz;
+}
+
+export interface StepExtras {
+  /** Extra forward force from wave slopes (surfing), N. */
+  waveForce?: number;
+}
+
+/** Advance the boat by `dt` seconds. Returns the sail forces used for this step. */
+export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFrom: number, windSpeed: number, dt: number, extras: StepExtras = {}): SailForces {
+  const sail = computeSailForces(spec, s, c, windFrom, windSpeed);
+  const m = spec.mass;
+  const speed = Math.hypot(s.u, s.v);
+
+  // Hull resistance: skin friction plus wave-making drag that climbs steeply near hull speed.
+  const froude = Math.abs(s.u) / Math.sqrt(G * spec.lwl);
+  const friction = 0.5 * RHO_WATER * spec.wettedArea * 0.0042 * s.u * Math.abs(s.u);
+  const waveDrag = 7.3 * Math.pow(froude, 6) * m * G * Math.sign(s.u);
+  const heelDrag = 1 + 0.6 * Math.sin(Math.abs(s.heel)); // heeled hulls drag more
+  let fwd = sail.forward - (friction + waveDrag) * heelDrag + (extras.waveForce ?? 0);
+
+  // Keel: lifting foil against leeway, plus cross-flow drag that matters at low speed.
+  const keelAngle = Math.atan2(s.v, Math.max(Math.abs(s.u), 0.3));
+  const keelClAlpha = 4.6;
+  const keelStall = 16 * DEG;
+  const keelAoa = clamp(keelAngle, -keelStall, keelStall);
+  const keelEff = Math.cos(s.heel);
+  const keelLift = -0.5 * RHO_WATER * spec.keelArea * keelClAlpha * Math.sin(keelAoa) * speed * speed * keelEff;
+  const crossFlow = -0.5 * RHO_WATER * 2.2 * 1.0 * s.v * Math.abs(s.v);
+  let side = sail.side + keelLift + crossFlow - 60 * s.v;
+  fwd -= Math.abs(keelLift) * Math.abs(Math.sin(keelAoa)) * 0.25; // induced drag from leeway
+
+  // Motor thrust, with prop wash that lets the rudder work at low speed.
+  let washQ = 0;
+  if (c.motorOn) {
+    const thrust = clamp(c.throttle, -1, 1) * spec.motorThrust * (c.throttle < 0 ? 0.6 : 1);
+    fwd += thrust;
+    washQ = Math.abs(thrust) * 0.004;
+  }
+
+  // Rudder.
+  const rudderLocalV = s.v + s.yawRate * spec.rudderX;
+  const flowAngle = Math.atan2(rudderLocalV, Math.max(Math.abs(s.u), 0.3));
+  const direction = s.u >= -0.05 ? 1 : -1;
+  const rudderStall = 24 * DEG;
+  const rudderAoa = clamp(c.rudder * direction + flowAngle, -rudderStall * 1.3, rudderStall * 1.3);
+  const rudderCl = 4.0 * Math.sin(clamp(rudderAoa, -rudderStall, rudderStall)) * (Math.abs(rudderAoa) > rudderStall ? 0.65 : 1);
+  const rudderQ = 0.5 * RHO_WATER * spec.rudderArea * (speed * speed + washQ * 40);
+  const rudderSide = -rudderQ * rudderCl * direction;
+  side += rudderSide;
+  fwd -= Math.abs(rudderSide) * Math.abs(Math.sin(c.rudder)) * 0.5;
+
+  // Yaw: rudder, sail balance, heel-induced weather helm, and hull damping.
+  const heelHelm = -sail.forward * 0.9 * Math.sin(s.heel);
+  const keelMoment = keelLift * 0.25;
+  const yawDamp = -(7000 + 7000 * speed) * s.yawRate;
+  const yawMoment = rudderSide * spec.rudderX + sail.yawMoment + heelHelm + keelMoment + yawDamp;
+
+  // Heel.
+  const ix = m * 1.3 * 1.3;
+  const righting = m * G * rightingArm(spec, s.heel);
+  const heelDamp = -(4500 + 1500 * speed) * s.heelRate;
+  const heelAcc = (sail.heelMoment - righting + heelDamp) / ix;
+
+  // Integrate (semi-implicit Euler). Added mass makes the boat slower to accelerate sideways.
+  const mSurge = m * 1.08;
+  const mSway = m * 1.7;
+  const iz = m * Math.pow(spec.loa * 0.32, 2) * 1.3;
+  s.u += (fwd / mSurge + s.v * s.yawRate) * dt;
+  s.v += (side / mSway - s.u * s.yawRate) * dt;
+  s.yawRate += (yawMoment / iz) * dt;
+  s.heelRate += heelAcc * dt;
+  s.heel = clamp(s.heel + s.heelRate * dt, -100 * DEG, 100 * DEG);
+  s.heading = wrapPi(s.heading + s.yawRate * dt);
+
+  const sinH = Math.sin(s.heading);
+  const cosH = Math.cos(s.heading);
+  s.x += (s.u * sinH + s.v * cosH) * dt;
+  s.z += (-s.u * cosH + s.v * sinH) * dt;
+  return sail;
+}
+
+/** Velocity made good toward the wind (positive = upwind). */
+export function vmgToWind(s: BoatState, windFrom: number): number {
+  const vx = s.u * Math.sin(s.heading) + s.v * Math.cos(s.heading);
+  const vz = -s.u * Math.cos(s.heading) + s.v * Math.sin(s.heading);
+  return vx * Math.sin(windFrom) - vz * Math.cos(windFrom);
+}

@@ -1,0 +1,96 @@
+/*
+Unit tests for the yacht physics: the boat must sail like a real boat on every point of sail.
+Edit this file when boat physics or yacht tuning changes on purpose.
+Copy a test pattern here when you add another yacht or physics feature.
+*/
+
+import { describe, expect, it } from "vitest";
+import { createBoatState, idealSheet, apparentWind, stepBoat, vmgToWind, type BoatControls } from "./boat";
+import { DEG, KNOT } from "./math";
+import { FIRST_25 } from "./yachts";
+
+function sailSteady(twaDeg: number, windKnots = 12, seconds = 90, autoTrim = true) {
+  const s = createBoatState(0, 0, twaDeg * DEG); // wind from north, heading = TWA
+  const c: BoatControls = { rudder: 0, mainSheet: 0.3, jibSheet: 0.3, throttle: 0, motorOn: false };
+  const windSpeed = windKnots * KNOT;
+  const dt = 1 / 120;
+  let heelSum = 0;
+  let samples = 0;
+  for (let t = 0; t < seconds; t += dt) {
+    if (autoTrim) {
+      const aw = apparentWind(s, 0, windSpeed);
+      c.mainSheet = idealSheet(aw.awF, aw.awR, FIRST_25.main);
+      c.jibSheet = idealSheet(aw.awF, aw.awR, FIRST_25.jib);
+    }
+    // A simple helmsman that holds the heading.
+    const err = s.heading - twaDeg * DEG;
+    c.rudder = Math.max(-0.5, Math.min(0.5, -err * 2 - s.yawRate * 1.5));
+    stepBoat(FIRST_25, s, c, 0, windSpeed, dt);
+    if (t > seconds - 20) {
+      heelSum += s.heel;
+      samples++;
+    }
+  }
+  return { state: s, speedKn: s.u / KNOT, heelDeg: heelSum / samples / DEG, vmgKn: vmgToWind(s, 0) / KNOT };
+}
+
+describe("yacht physics", () => {
+  it("cannot sail straight into the wind", () => {
+    const { speedKn } = sailSteady(0, 12, 60);
+    expect(speedKn).toBeLessThan(0.5);
+  });
+
+  it("sails upwind at a realistic speed and makes progress to windward", () => {
+    const { speedKn, vmgKn, heelDeg } = sailSteady(45);
+    expect(speedKn).toBeGreaterThan(4);
+    expect(speedKn).toBeLessThan(7);
+    expect(vmgKn).toBeGreaterThan(2.5);
+    expect(Math.abs(heelDeg)).toBeGreaterThan(5);
+    expect(Math.abs(heelDeg)).toBeLessThan(35);
+  });
+
+  it("is fastest on a reach and stays near hull speed", () => {
+    const reach = sailSteady(100).speedKn;
+    const beat = sailSteady(45).speedKn;
+    const run = sailSteady(175).speedKn;
+    expect(reach).toBeGreaterThan(beat);
+    expect(reach).toBeGreaterThan(run);
+    expect(reach).toBeLessThan(8.5);
+    expect(run).toBeGreaterThan(3);
+  });
+
+  it("heels to leeward on each tack", () => {
+    // Wind from north. Heading 50° puts the wind on the port bow (port tack): heel to starboard.
+    const portTack = sailSteady(50).heelDeg;
+    const starboardTack = sailSteady(-50).heelDeg;
+    expect(portTack).toBeGreaterThan(0);
+    expect(starboardTack).toBeLessThan(0);
+  });
+
+  it("slows down when the sails are let out to flap", () => {
+    const trimmed = sailSteady(60, 12, 60).speedKn;
+    const s = createBoatState(0, 0, 60 * DEG);
+    const c: BoatControls = { rudder: 0, mainSheet: 1, jibSheet: 1, throttle: 0, motorOn: false };
+    for (let t = 0; t < 60; t += 1 / 120) {
+      c.rudder = Math.max(-0.5, Math.min(0.5, -(s.heading - 60 * DEG) * 2 - s.yawRate * 1.5));
+      stepBoat(FIRST_25, s, c, 0, 12 * KNOT, 1 / 120);
+    }
+    expect(s.u / KNOT).toBeLessThan(trimmed * 0.5);
+  });
+
+  it("turns to starboard with positive rudder", () => {
+    const s = createBoatState(0, 0, 90 * DEG);
+    const c: BoatControls = { rudder: 0.4, mainSheet: 0.5, jibSheet: 0.5, throttle: 0, motorOn: false };
+    s.u = 3;
+    for (let t = 0; t < 3; t += 1 / 120) stepBoat(FIRST_25, s, c, 0, 12 * KNOT, 1 / 120);
+    expect(s.heading).toBeGreaterThan(100 * DEG);
+  });
+
+  it("moves under motor with no wind", () => {
+    const s = createBoatState();
+    const c: BoatControls = { rudder: 0, mainSheet: 1, jibSheet: 1, throttle: 1, motorOn: true };
+    for (let t = 0; t < 60; t += 1 / 120) stepBoat(FIRST_25, s, c, 0, 0, 1 / 120);
+    expect(s.u / KNOT).toBeGreaterThan(4.5);
+    expect(s.u / KNOT).toBeLessThan(7.5);
+  });
+});
