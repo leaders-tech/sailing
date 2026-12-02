@@ -7,7 +7,7 @@ Copy a test pattern here when you add another end-to-end browser flow.
 import { expect, test } from "@playwright/test";
 
 test("user can login, manage notes, and logout", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/account");
   await page.getByRole("link", { name: "Open login page" }).click();
   await expect(page.getByLabel("Username")).toHaveValue("");
   await expect(page.getByLabel("Password")).toHaveValue("");

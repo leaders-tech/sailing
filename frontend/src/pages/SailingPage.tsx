@@ -1,0 +1,80 @@
+/*
+Full-screen sailing game page. Starts the 3D game in a container and draws the React HUD on top.
+Edit this file to change the start screen or how the HUD talks to the game.
+Copy this file as a starting point for another full-screen game mode page.
+*/
+
+import { useEffect, useRef, useState } from "react";
+import { Game, type Telemetry } from "../game/Game";
+import { Hud } from "../game/hud/Hud";
+
+export function SailingPage() {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const gameRef = useRef<Game | null>(null);
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
+  const [started, setStarted] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let game: Game | null = null;
+    try {
+      game = new Game(el, setTelemetry);
+      gameRef.current = game;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start 3D graphics.");
+    }
+    return () => {
+      game?.dispose();
+      gameRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === "KeyH") setShowHelp((v) => !v);
+      if (!started && (e.code === "Enter" || e.code === "Space")) setStarted(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [started]);
+
+  const onAction = (a: string) => {
+    const g = gameRef.current;
+    if (!g) return;
+    if (a === "autoTrim") g.toggleAutoTrim();
+    if (a === "motor") g.toggleMotor();
+    if (a === "camera") g.cycleCamera();
+    if (a === "resetCourse") g.resetCourse();
+  };
+
+  return (
+    <div className="fixed inset-0 overflow-hidden bg-slate-900">
+      <div ref={containerRef} className="absolute inset-0" data-testid="game-canvas" />
+      {telemetry && started ? <Hud t={telemetry} showHelp={showHelp} onToggleHelp={() => setShowHelp((v) => !v)} onAction={onAction} /> : null}
+      {!started ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-slate-950/60 via-slate-950/20 to-slate-950/60 p-4">
+          <div className="max-w-lg rounded-3xl bg-slate-950/60 p-8 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur-md">
+            <h1 className="text-4xl font-semibold tracking-tight">Windward</h1>
+            <p className="mt-2 text-sky-100/80">A sailing simulator. Real wind, real sail trim, open water.</p>
+            <ul className="mt-5 space-y-1.5 text-sm text-white/80">
+              <li>
+                <b className="text-sky-200">A / D</b> steer · <b className="text-sky-200">W / S</b> mainsheet · <b className="text-sky-200">↑ / ↓</b> jib sheet
+              </li>
+              <li>
+                <b className="text-sky-200">T</b> auto-trim · <b className="text-sky-200">C</b> camera · <b className="text-sky-200">H</b> all controls
+              </li>
+              <li>Training: round the orange marks and sail back to the yellow finish buoy.</li>
+            </ul>
+            {error ? <p className="mt-4 rounded-xl bg-rose-500/20 px-3 py-2 text-sm text-rose-200">{error}</p> : null}
+            <button className="mt-6 rounded-full bg-sky-400 px-6 py-2.5 font-semibold text-slate-950 hover:bg-sky-300" onClick={() => setStarted(true)}>
+              Set sail
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

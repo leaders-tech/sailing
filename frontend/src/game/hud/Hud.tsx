@@ -1,0 +1,260 @@
+/*
+In-game heads-up display: instruments, wind compass, sail trim, course progress, hints, and help.
+Edit this file to change what the player sees on top of the 3D view.
+Copy a panel pattern here when you add another instrument.
+*/
+
+import type { Telemetry } from "../Game";
+
+function fmt(n: number, digits = 1) {
+  return n.toFixed(digits);
+}
+
+function formatTime(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+function side(deg: number) {
+  return deg >= 0 ? "S" : "P";
+}
+
+const panel = "rounded-2xl bg-slate-950/55 px-4 py-3 text-white shadow-lg ring-1 ring-white/10 backdrop-blur-md";
+
+function Instrument({ label, value, unit }: { label: string; value: string; unit?: string }) {
+  return (
+    <div className="min-w-[4.5rem]">
+      <div className="text-[10px] uppercase tracking-widest text-sky-200/70">{label}</div>
+      <div className="font-mono text-xl leading-tight tabular-nums">
+        {value}
+        {unit ? <span className="ml-1 text-xs text-sky-100/60">{unit}</span> : null}
+      </div>
+    </div>
+  );
+}
+
+const stateColor: Record<string, string> = {
+  good: "bg-emerald-400",
+  luffing: "bg-amber-300",
+  eased: "bg-amber-300",
+  stalled: "bg-rose-400",
+};
+
+const stateText: Record<string, string> = {
+  good: "Drawing",
+  luffing: "Flapping",
+  eased: "Fully eased",
+  stalled: "Stalled",
+};
+
+function SailBar({ name, sheet, state, aoa, keys }: { name: string; sheet: number; state: string; aoa: number; keys: string }) {
+  return (
+    <div className="w-52">
+      <div className="mb-1 flex items-center justify-between text-xs">
+        <span className="font-semibold">{name}</span>
+        <span className="flex items-center gap-1.5">
+          <span className={`inline-block h-2 w-2 rounded-full ${stateColor[state]}`} />
+          {stateText[state]} <span className="text-white/50">{fmt(aoa, 0)}°</span>
+        </span>
+      </div>
+      <div className="relative h-2 overflow-hidden rounded-full bg-white/15">
+        <div className="absolute inset-y-0 left-0 rounded-full bg-sky-300" style={{ width: `${(1 - sheet) * 100}%` }} />
+      </div>
+      <div className="mt-0.5 flex justify-between text-[10px] text-white/50">
+        <span>eased</span>
+        <span>{keys}</span>
+        <span>trimmed</span>
+      </div>
+    </div>
+  );
+}
+
+/** Compass rose that rotates so the bow is always up. Shows true wind, apparent wind, and the next mark. */
+function WindCompass({ t }: { t: Telemetry }) {
+  const rot = -t.headingDeg;
+  const arrow = (angleDeg: number, color: string, len: number, width: number) => {
+    const a = (angleDeg * Math.PI) / 180;
+    const x = Math.sin(a);
+    const y = -Math.cos(a);
+    return (
+      <g>
+        <line x1={x * 92} y1={y * 92} x2={x * (92 - len)} y2={y * (92 - len)} stroke={color} strokeWidth={width} strokeLinecap="round" />
+        <circle cx={x * 92} cy={y * 92} r={width * 1.2} fill={color} />
+      </g>
+    );
+  };
+  const markRel = t.course.bearingDeg - t.headingDeg;
+  return (
+    <svg viewBox="-110 -110 220 220" className="h-44 w-44 drop-shadow-lg">
+      <circle r="104" fill="rgba(2,6,23,0.55)" stroke="rgba(255,255,255,0.15)" />
+      <g transform={`rotate(${rot})`}>
+        {Array.from({ length: 36 }, (_, i) => (
+          <line key={i} x1="0" y1={-104} x2="0" y2={i % 9 === 0 ? -90 : -97} stroke="rgba(255,255,255,0.45)" strokeWidth={i % 9 === 0 ? 2 : 1} transform={`rotate(${i * 10})`} />
+        ))}
+        {["N", "E", "S", "W"].map((l, i) => (
+          <text key={l} x="0" y="-74" fill={l === "N" ? "#fca5a5" : "white"} fontSize="13" textAnchor="middle" fontWeight="700" transform={`rotate(${i * 90})`}>
+            {l}
+          </text>
+        ))}
+      </g>
+      {/* No-go zone: about 40° either side of the true wind. */}
+      <path
+        d={(() => {
+          const a1 = ((t.twaDeg - 40) * Math.PI) / 180;
+          const a2 = ((t.twaDeg + 40) * Math.PI) / 180;
+          return `M0 0 L ${Math.sin(a1) * 88} ${-Math.cos(a1) * 88} A 88 88 0 0 1 ${Math.sin(a2) * 88} ${-Math.cos(a2) * 88} Z`;
+        })()}
+        fill="rgba(244,63,94,0.16)"
+      />
+      {arrow(markRel, "#fb923c", 10, 4)}
+      {arrow(t.twaDeg, "#38bdf8", 34, 5)}
+      {arrow(t.awaDeg, "#facc15", 24, 3.5)}
+      {/* Boat */}
+      <path d="M0 -34 C 12 -14, 12 18, 8 30 L -8 30 C -12 18, -12 -14, 0 -34 Z" fill="white" opacity="0.9" />
+      <line x1="0" y1="-6" x2={Math.sin(((t.rudderDeg + 180) * Math.PI) / 180) * 14} y2={30 + 10} stroke="white" strokeWidth="2.5" opacity="0.8" />
+    </svg>
+  );
+}
+
+export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; showHelp: boolean; onToggleHelp: () => void; onAction: (a: string) => void }) {
+  const pointOfSail = (() => {
+    const a = Math.abs(t.twaDeg);
+    if (a < 35) return "In irons";
+    if (a < 55) return "Close-hauled";
+    if (a < 75) return "Close reach";
+    if (a < 110) return "Beam reach";
+    if (a < 150) return "Broad reach";
+    return "Running";
+  })();
+  const tack = t.twaDeg >= 0 ? "starboard tack" : "port tack";
+
+  return (
+    <div className="pointer-events-none absolute inset-0 select-none text-white">
+      {/* Top-left instruments */}
+      <div className={`${panel} absolute left-4 top-4 grid grid-cols-3 gap-x-5 gap-y-2`}>
+        <Instrument label="Speed" value={fmt(t.speedKn)} unit="kn" />
+        <Instrument label="Heading" value={fmt(t.headingDeg, 0).padStart(3, "0")} unit="°" />
+        <Instrument label="VMG" value={fmt(t.vmgKn)} unit="kn" />
+        <Instrument label="True wind" value={fmt(t.twsKn)} unit="kn" />
+        <Instrument label="TWA" value={`${fmt(Math.abs(t.twaDeg), 0)}${side(t.twaDeg)}`} unit="°" />
+        <Instrument label="Heel" value={fmt(Math.abs(t.heelDeg), 0)} unit="°" />
+        <Instrument label="App. wind" value={fmt(t.awsKn)} unit="kn" />
+        <Instrument label="AWA" value={`${fmt(Math.abs(t.awaDeg), 0)}${side(t.awaDeg)}`} unit="°" />
+        <Instrument label="Leeway" value={fmt(Math.abs(t.leewayDeg), 1)} unit="°" />
+        <div className="col-span-3 mt-1 text-xs text-sky-100/80">
+          {pointOfSail}, {tack}
+        </div>
+      </div>
+
+      {/* Top-right course */}
+      <div className={`${panel} absolute right-4 top-4 w-64`}>
+        <div className="text-[10px] uppercase tracking-widest text-sky-200/70">Training course</div>
+        {t.course.finished ? (
+          <div className="mt-1 text-lg font-semibold text-emerald-300">Finished in {formatTime(t.course.elapsed)}!</div>
+        ) : (
+          <>
+            <div className="mt-1 text-lg font-semibold">
+              {t.course.nextName} <span className="text-sm text-white/50">({t.course.index + 1}/{t.course.total})</span>
+            </div>
+            <div className="font-mono text-sm tabular-nums text-white/80">
+              {fmt(t.course.distance, 0)} m · bearing {fmt(t.course.bearingDeg, 0).padStart(3, "0")}°
+            </div>
+          </>
+        )}
+        <div className="mt-1 font-mono text-sm tabular-nums text-white/60">Time {formatTime(t.course.elapsed)}</div>
+        <button className="pointer-events-auto mt-2 rounded-full bg-white/10 px-3 py-1 text-xs hover:bg-white/20" onClick={() => onAction("resetCourse")}>
+          New course here (Shift+R)
+        </button>
+      </div>
+
+      {/* Bottom-left sails */}
+      <div className={`${panel} absolute bottom-4 left-4 space-y-3`}>
+        <SailBar name="Mainsail" sheet={t.mainSheet} state={t.mainState} aoa={t.mainAoaDeg} keys="W / S" />
+        <SailBar name="Jib" sheet={t.jibSheet} state={t.jibState} aoa={t.jibAoaDeg} keys="↑ / ↓" />
+        <div className="flex flex-wrap gap-2 text-xs">
+          <button className={`pointer-events-auto rounded-full px-3 py-1 ${t.autoTrim ? "bg-emerald-500/80" : "bg-white/10 hover:bg-white/20"}`} onClick={() => onAction("autoTrim")}>
+            Auto-trim {t.autoTrim ? "on" : "off"} (T)
+          </button>
+          <button className={`pointer-events-auto rounded-full px-3 py-1 ${t.motorOn ? "bg-amber-500/80" : "bg-white/10 hover:bg-white/20"}`} onClick={() => onAction("motor")}>
+            Motor {t.motorOn ? `${Math.round(t.throttle * 100)}%` : "off"} (M)
+          </button>
+        </div>
+        <div className="text-xs text-white/60">Rudder {fmt(Math.abs(t.rudderDeg), 0)}° {t.rudderDeg > 0.5 ? "→" : t.rudderDeg < -0.5 ? "←" : ""}</div>
+      </div>
+
+      {/* Bottom-right compass */}
+      <div className="absolute bottom-4 right-4 flex flex-col items-end gap-2">
+        <WindCompass t={t} />
+        <div className={`${panel} flex gap-3 px-3 py-2 text-[11px]`}>
+          <span className="text-sky-300">● true wind</span>
+          <span className="text-yellow-300">● apparent</span>
+          <span className="text-orange-400">● next mark</span>
+        </div>
+      </div>
+
+      {/* Hint */}
+      <div className="absolute bottom-6 left-1/2 max-w-xl -translate-x-1/2 rounded-full bg-slate-950/55 px-5 py-2 text-center text-sm shadow-lg backdrop-blur-md">{t.hint}</div>
+
+      {/* Small toolbar */}
+      <div className="absolute left-1/2 top-4 flex -translate-x-1/2 gap-2 text-xs">
+        <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={() => onAction("camera")}>
+          Camera: {t.camera} (C)
+        </button>
+        <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={onToggleHelp}>
+          Controls (H)
+        </button>
+        <span className="rounded-full bg-slate-950/40 px-3 py-1.5 font-mono text-white/50">{Math.round(t.fps)} fps</span>
+      </div>
+
+      {t.paused ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/30">
+          <div className={`${panel} text-center text-2xl font-semibold`}>Paused · press P to continue</div>
+        </div>
+      ) : null}
+
+      {showHelp ? <HelpPanel onClose={onToggleHelp} /> : null}
+    </div>
+  );
+}
+
+export function HelpPanel({ onClose }: { onClose: () => void }) {
+  const rows: [string, string][] = [
+    ["A / D  or  ← / →", "Steer (hold). Releases back to centre. Space centres fast."],
+    ["Shift + steer / trim", "Fine control"],
+    ["W / S", "Mainsheet: trim in / ease out"],
+    ["↑ / ↓", "Jib sheet: trim in / ease out"],
+    ["T", "Auto-trim sails on / off"],
+    ["M", "Motor on / off · E / Q throttle · X idle"],
+    ["C", "Camera: chase / orbit / helm (first person)"],
+    ["Mouse drag · wheel", "Look around · zoom"],
+    ["[  /  ]", "Rotate the wind 10°"],
+    ["-  /  =", "Wind speed −2 / +2 knots"],
+    ["Shift + R", "Lay a new course from where you are"],
+    ["P / Esc", "Pause"],
+  ];
+  return (
+    <div className="pointer-events-auto absolute inset-0 flex items-center justify-center bg-slate-950/40" onClick={onClose}>
+      <div className={`${panel} max-w-lg`} onClick={(e) => e.stopPropagation()}>
+        <h2 className="mb-3 text-xl font-semibold">Controls</h2>
+        <table className="w-full text-sm">
+          <tbody>
+            {rows.map(([k, v]) => (
+              <tr key={k} className="border-t border-white/10">
+                <td className="whitespace-nowrap py-1.5 pr-4 font-mono text-sky-200">{k}</td>
+                <td className="py-1.5 text-white/80">{v}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-3 text-xs leading-relaxed text-white/60">
+          Sailing tip: you cannot sail closer than about 40° to the wind (the red zone on the compass). To go upwind, zig-zag: tack by turning the bow
+          through the wind. A sail works best when trimmed just past the point where its front edge stops flapping.
+        </p>
+        <button className="mt-4 rounded-full bg-sky-400 px-4 py-1.5 text-sm font-semibold text-slate-950" onClick={onClose}>
+          Close (H)
+        </button>
+      </div>
+    </div>
+  );
+}

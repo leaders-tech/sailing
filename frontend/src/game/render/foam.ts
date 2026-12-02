@@ -181,7 +181,7 @@ export class FoamField {
     const u = this.decayMaterial.uniforms;
     u.uPrev.value = prev.texture;
     u.uShift.value.set(shiftX, shiftZ);
-    u.uDecay.value = Math.exp(-dt / 22);
+    u.uDecay.value = Math.exp(-dt / 16);
     u.uTime.value = time;
     u.uDt.value = dt;
     u.uWorld.value.set(nx, this.size, nz);

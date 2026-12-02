@@ -5,13 +5,16 @@ Copy the route pattern here when you add another top-level page.
 */
 
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useAuth } from "./auth";
 import { HomePage } from "../pages/HomePage";
 import { LoginPage } from "../pages/LoginPage";
 import { DashboardPage } from "../pages/DashboardPage";
 import { AdminPage } from "../pages/AdminPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
+
+// The 3D game is large, so it loads only when the game page opens.
+const SailingPage = lazy(() => import("../pages/SailingPage").then((m) => ({ default: m.SailingPage })));
 
 function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
@@ -31,12 +34,15 @@ function Layout({ children }: { children: React.ReactNode }) {
       <header className="border-b border-slate-200/70 bg-white/70 backdrop-blur">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-4">
           <div>
-            <h1 className="text-xl font-semibold text-slate-900">Template PWA</h1>
-            <p className="text-sm text-slate-600">Simple starter for school projects.</p>
+            <h1 className="text-xl font-semibold text-slate-900">Windward</h1>
+            <p className="text-sm text-slate-600">Sailing simulator</p>
           </div>
           <nav className="flex items-center gap-3 text-sm font-medium text-slate-700">
             <NavLink className="rounded-full px-3 py-2 hover:bg-slate-100" to="/">
-              Home
+              Sail
+            </NavLink>
+            <NavLink className="rounded-full px-3 py-2 hover:bg-slate-100" to="/account">
+              Account
             </NavLink>
             {user ? (
               <>
@@ -99,9 +105,25 @@ function RequireAdmin({ children }: { children: React.ReactNode }) {
 
 export function App() {
   return (
+    <Routes>
+      <Route
+        path="/"
+        element={
+          <Suspense fallback={<p className="p-8 text-slate-600">Loading the sea...</p>}>
+            <SailingPage />
+          </Suspense>
+        }
+      />
+      <Route path="*" element={<AccountRoutes />} />
+    </Routes>
+  );
+}
+
+function AccountRoutes() {
+  return (
     <Layout>
       <Routes>
-        <Route path="/" element={<HomePage />} />
+        <Route path="/account" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route
           path="/dashboard"
