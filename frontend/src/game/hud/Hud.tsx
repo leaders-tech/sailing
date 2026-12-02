@@ -90,7 +90,16 @@ function WindCompass({ t }: { t: Telemetry }) {
       <circle r="104" fill="rgba(2,6,23,0.55)" stroke="rgba(255,255,255,0.15)" />
       <g transform={`rotate(${rot})`}>
         {Array.from({ length: 36 }, (_, i) => (
-          <line key={i} x1="0" y1={-104} x2="0" y2={i % 9 === 0 ? -90 : -97} stroke="rgba(255,255,255,0.45)" strokeWidth={i % 9 === 0 ? 2 : 1} transform={`rotate(${i * 10})`} />
+          <line
+            key={i}
+            x1="0"
+            y1={-104}
+            x2="0"
+            y2={i % 9 === 0 ? -90 : -97}
+            stroke="rgba(255,255,255,0.45)"
+            strokeWidth={i % 9 === 0 ? 2 : 1}
+            transform={`rotate(${i * 10})`}
+          />
         ))}
         {["N", "E", "S", "W"].map((l, i) => (
           <text key={l} x="0" y="-74" fill={l === "N" ? "#fca5a5" : "white"} fontSize="13" textAnchor="middle" fontWeight="700" transform={`rotate(${i * 90})`}>
@@ -155,7 +164,10 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
         ) : (
           <>
             <div className="mt-1 text-lg font-semibold">
-              {t.course.nextName} <span className="text-sm text-white/50">({t.course.index + 1}/{t.course.total})</span>
+              {t.course.nextName}{" "}
+              <span className="text-sm text-white/50">
+                ({t.course.index + 1}/{t.course.total})
+              </span>
             </div>
             <div className="font-mono text-sm tabular-nums text-white/80">
               {fmt(t.course.distance, 0)} m · bearing {fmt(t.course.bearingDeg, 0).padStart(3, "0")}°
@@ -173,14 +185,22 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
         <SailBar name="Mainsail" sheet={t.mainSheet} state={t.mainState} aoa={t.mainAoaDeg} keys="W / S" />
         <SailBar name="Jib" sheet={t.jibSheet} state={t.jibState} aoa={t.jibAoaDeg} keys="↑ / ↓" />
         <div className="flex flex-wrap gap-2 text-xs">
-          <button className={`pointer-events-auto rounded-full px-3 py-1 ${t.autoTrim ? "bg-emerald-500/80" : "bg-white/10 hover:bg-white/20"}`} onClick={() => onAction("autoTrim")}>
+          <button
+            className={`pointer-events-auto rounded-full px-3 py-1 ${t.autoTrim ? "bg-emerald-500/80" : "bg-white/10 hover:bg-white/20"}`}
+            onClick={() => onAction("autoTrim")}
+          >
             Auto-trim {t.autoTrim ? "on" : "off"} (T)
           </button>
-          <button className={`pointer-events-auto rounded-full px-3 py-1 ${t.motorOn ? "bg-amber-500/80" : "bg-white/10 hover:bg-white/20"}`} onClick={() => onAction("motor")}>
+          <button
+            className={`pointer-events-auto rounded-full px-3 py-1 ${t.motorOn ? "bg-amber-500/80" : "bg-white/10 hover:bg-white/20"}`}
+            onClick={() => onAction("motor")}
+          >
             Motor {t.motorOn ? `${Math.round(t.throttle * 100)}%` : "off"} (M)
           </button>
         </div>
-        <div className="text-xs text-white/60">Rudder {fmt(Math.abs(t.rudderDeg), 0)}° {t.rudderDeg > 0.5 ? "→" : t.rudderDeg < -0.5 ? "←" : ""}</div>
+        <div className="text-xs text-white/60">
+          Rudder {fmt(Math.abs(t.rudderDeg), 0)}° {t.rudderDeg > 0.5 ? "→" : t.rudderDeg < -0.5 ? "←" : ""}
+        </div>
       </div>
 
       {/* Bottom-right compass */}
@@ -194,11 +214,16 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
       </div>
 
       {/* Hint */}
-      <div className="absolute bottom-6 left-1/2 max-w-xl -translate-x-1/2 rounded-full bg-slate-950/55 px-5 py-2 text-center text-sm shadow-lg backdrop-blur-md">{t.hint}</div>
+      <div className="absolute bottom-6 left-1/2 max-w-xl -translate-x-1/2 rounded-full bg-slate-950/55 px-5 py-2 text-center text-sm shadow-lg backdrop-blur-md">
+        {t.hint}
+      </div>
 
       {/* Small toolbar */}
       <div className="absolute left-1/2 top-4 flex -translate-x-1/2 gap-2 text-xs">
-        <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={() => onAction("camera")}>
+        <button
+          className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70"
+          onClick={() => onAction("camera")}
+        >
           Camera: {t.camera} (C)
         </button>
         <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={onToggleHelp}>
@@ -248,8 +273,8 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
           </tbody>
         </table>
         <p className="mt-3 text-xs leading-relaxed text-white/60">
-          Sailing tip: you cannot sail closer than about 40° to the wind (the red zone on the compass). To go upwind, zig-zag: tack by turning the bow
-          through the wind. A sail works best when trimmed just past the point where its front edge stops flapping.
+          Sailing tip: you cannot sail closer than about 40° to the wind (the red zone on the compass). To go upwind, zig-zag: tack by turning the bow through
+          the wind. A sail works best when trimmed just past the point where its front edge stops flapping.
         </p>
         <button className="mt-4 rounded-full bg-sky-400 px-4 py-1.5 text-sm font-semibold text-slate-950" onClick={onClose}>
           Close (H)

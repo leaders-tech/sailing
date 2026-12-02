@@ -361,9 +361,7 @@ export class Game {
     }
 
     if (dt > 0) this.emitEffects(dt, hBow, fx, fz, rx, rz);
-    this.spray.update(dt, this.waterHeight, (x, z) =>
-      this.foam.emit({ x, z, vx: 0, vz: 0, size: 0.7, strength: 0.9, maxLife: 0.25 }),
-    );
+    this.spray.update(dt, this.waterHeight, (x, z) => this.foam.emit({ x, z, vx: 0, vz: 0, size: 0.7, strength: 0.9, maxLife: 0.25 }));
     this.foam.update(this.renderer, b.x, b.z, dt, t);
     this.ocean.material.uniforms.uFoam.value = this.foam.texture;
     this.foam.originUniform(this.ocean.material.uniforms.uFoamOrigin.value);
@@ -506,8 +504,10 @@ export class Game {
     if (Math.abs(twa) < 32 * DEG && speed < 1.2) return "In irons: the bow points into the wind. Steer away with A / D until the sails fill.";
     if (Math.abs(b.heel) > 32 * DEG) return "Heeling hard: ease the mainsheet (S) or steer a little toward the wind.";
     if (this.autoTrim) return "Auto-trim is on. Steer with A / D. Press T to trim the sails yourself.";
-    if (main === "luffing" || jib === "luffing") return `The ${main === "luffing" ? "mainsail" : "jib"} is flapping: trim in (${main === "luffing" ? "W" : "↑"}).`;
-    if (main === "stalled" || jib === "stalled") return `The ${main === "stalled" ? "mainsail" : "jib"} is stalled: ease out (${main === "stalled" ? "S" : "↓"}) until it just stops flapping.`;
+    if (main === "luffing" || jib === "luffing")
+      return `The ${main === "luffing" ? "mainsail" : "jib"} is flapping: trim in (${main === "luffing" ? "W" : "↑"}).`;
+    if (main === "stalled" || jib === "stalled")
+      return `The ${main === "stalled" ? "mainsail" : "jib"} is stalled: ease out (${main === "stalled" ? "S" : "↓"}) until it just stops flapping.`;
     return "Sails are drawing well. Ease until the edge starts to flap, then trim in a little.";
   }
 }

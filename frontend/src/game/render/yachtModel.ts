@@ -145,7 +145,15 @@ class SailMesh {
    * luff(v): point on the luff at height fraction v. chordLen(v): chord length at v.
    * angle: signed sail angle (+ = starboard). depth: camber fraction. flutter: 0..1.
    */
-  update(luff: (v: number, out: THREE.Vector3) => void, chordLen: (v: number) => number, angle: number, twist: number, depth: number, flutter: number, time: number) {
+  update(
+    luff: (v: number, out: THREE.Vector3) => void,
+    chordLen: (v: number) => number,
+    angle: number,
+    twist: number,
+    depth: number,
+    flutter: number,
+    time: number,
+  ) {
     const p = new THREE.Vector3();
     const side = angle >= 0 ? 1 : -1;
     for (let v = 0; v < this.nv; v++) {
@@ -237,9 +245,19 @@ export class YachtModel {
     // Cabin with windows.
     const cabinLen = spec.loa * 0.34;
     const cabinZ = -spec.loa * 0.02;
-    const cabin = add(new THREE.BoxGeometry(spec.beam * 0.58, 0.42, cabinLen), deckMat);
+    const cabinMat = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.45 });
+    const nonSkidMat = new THREE.MeshStandardMaterial({ color: 0xb9b3a4, roughness: 0.95 });
+    this.disposables.push(cabinMat, nonSkidMat);
+    const cabin = add(new THREE.BoxGeometry(spec.beam * 0.58, 0.42, cabinLen), cabinMat);
     cabin.position.set(0, shape.sheer(0.5) + 0.2, cabinZ);
-    const cabinTop = add(new THREE.BoxGeometry(spec.beam * 0.52, 0.05, cabinLen * 0.96), deckMat);
+    const cabinTop = add(new THREE.BoxGeometry(spec.beam * 0.52, 0.05, cabinLen * 0.96), nonSkidMat);
+    for (const side of [-1, 1]) {
+      const rail = add(new THREE.BoxGeometry(0.04, 0.05, cabinLen * 0.7), teakMat);
+      rail.position.set(side * spec.beam * 0.2, shape.sheer(0.5) + 0.48, cabinZ);
+      // Winches on the cockpit coamings.
+      const winch = add(new THREE.CylinderGeometry(0.09, 0.11, 0.18, 14), metalMat);
+      winch.position.set(side * spec.beam * 0.36, spec.freeboard + 0.18, spec.loa * 0.17);
+    }
     cabinTop.position.set(0, shape.sheer(0.5) + 0.43, cabinZ);
     for (const side of [-1, 1]) {
       const win = add(new THREE.BoxGeometry(0.02, 0.14, cabinLen * 0.5), glassMat);
@@ -312,7 +330,10 @@ export class YachtModel {
         if (prev) pushLine(prev, p);
         prev = p;
       }
-      pushLine(new THREE.Vector3(0, shape.sheer(0.02) + 0.6, shape.z(0.04)), new THREE.Vector3(side * shape.halfBeam(0.12) * 0.93, shape.sheer(0.12) + 0.6, shape.z(0.12)));
+      pushLine(
+        new THREE.Vector3(0, shape.sheer(0.02) + 0.6, shape.z(0.04)),
+        new THREE.Vector3(side * shape.halfBeam(0.12) * 0.93, shape.sheer(0.12) + 0.6, shape.z(0.12)),
+      );
     }
     const rigGeo = new THREE.BufferGeometry();
     rigGeo.setAttribute("position", new THREE.Float32BufferAttribute(rig, 3));
@@ -360,7 +381,7 @@ export class YachtModel {
 
   /** Where a camera stands at the helm, in local coordinates. */
   helmPosition(out: THREE.Vector3): THREE.Vector3 {
-    return out.set(0.45, this.spec.freeboard + 1.25, this.spec.loa * 0.36);
+    return out.set(0.55, this.spec.freeboard + 0.95, this.spec.loa * 0.37);
   }
 
   update(input: YachtVisualInput) {
