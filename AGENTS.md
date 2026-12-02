@@ -11,8 +11,13 @@
 
 ## Current ownership
 
-- Remaining template: the entire repository, including demo login/admin accounts, notes, pages, branding, PWA assets, migrations, tests, development helpers, and deployment examples.
-- User application: none yet. Dependency maintenance and template instruction updates do not turn the starter into a user application.
+- User application: **Windward**, a browser sailing simulator (English UI, keyboard + mouse).
+  - `frontend/src/game/sim/` — pure TypeScript physics (sails, keel, rudder, hull, heel, motor), wind, waves, course logic, yacht specs. No three.js imports here, so a future multiplayer server can reuse it.
+  - `frontend/src/game/render/` — three.js ocean shader, GPU wake foam, spray, sky/lighting, procedural yacht model, race marks.
+  - `frontend/src/game/Game.ts`, `cameraRig.ts`, `input.ts`, `hud/Hud.tsx`, `frontend/src/pages/SailingPage.tsx` — game loop, key bindings, cameras, HUD. The game is the `/` route.
+  - Tests: `frontend/src/game/sim/boat.test.ts`, `frontend/tests/e2e/game.spec.ts`.
+- Remaining template: login/admin accounts, notes, dashboard/admin pages (moved under `/account`), WebSocket demo, backend, migrations, and PWA icons. The backend and WebSocket are planned to become the multiplayer server; accounts may stay for player profiles.
+- Roadmap the user agreed on: bot races → multiplayer on tlfpaas → more yachts and walking on deck → world map, marinas, autopilot, time compression → breakdowns and missions.
 
 ## Working defaults
 

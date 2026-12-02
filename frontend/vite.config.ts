@@ -55,6 +55,10 @@ export default defineConfig(({ mode }) => {
         },
       }),
     ],
+    build: {
+      // three.js alone is about 600 kB; the game page loads it lazily.
+      chunkSizeWarningLimit: 900,
+    },
     server: proxyTarget
       ? {
           proxy: {

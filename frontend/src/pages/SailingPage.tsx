@@ -24,7 +24,9 @@ export function SailingPage() {
       game = new Game(el, setTelemetry);
       gameRef.current = game;
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not start 3D graphics.");
+      const message = e instanceof Error ? e.message : "Could not start 3D graphics.";
+      // Report after the effect finishes, so React does not render twice in a row.
+      queueMicrotask(() => setError(`Could not start 3D graphics: ${message}`));
     }
     return () => {
       game?.dispose();
