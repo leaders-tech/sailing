@@ -19,7 +19,7 @@ export class Environment {
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
     this.sky = new Sky();
-    this.sky.scale.setScalar(40000);
+    this.sky.scale.setScalar(20000);
     const u = this.sky.material.uniforms;
     u.turbidity.value = 3.2;
     u.rayleigh.value = 1.4;

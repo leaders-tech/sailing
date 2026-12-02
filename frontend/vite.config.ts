@@ -38,12 +38,12 @@ export default defineConfig(({ mode }) => {
           navigateFallbackDenylist: [/^\/api(?:\/|$)/, /^\/ws(?:\/|$)/],
         },
         manifest: {
-          name: "Template PWA",
-          short_name: "TemplatePWA",
-          description: "Small starter app for school projects.",
+          name: "Windward",
+          short_name: "Windward",
+          description: "A sailing simulator in the browser.",
           theme_color: "#0e1a2b",
           background_color: "#eff6ff",
-          display: "standalone",
+          display: "fullscreen",
           start_url: "/",
           // These PNG files come from public/icon.svg. Run `npm run icons` after changing the SVG (see icon/AGENTS.md).
           icons: [

@@ -127,11 +127,11 @@ const fragmentShader = /* glsl */ `
     for (int i = 0; i < 9; i++) {
       float fi = float(i);
       float ang = fi * 2.399 + 0.3;
-      vec2 d = normalize(uWindDir + 0.75 * vec2(cos(ang), sin(ang)));
-      float lambda = 1.6 * pow(0.72, fi);
+      vec2 d = normalize(uWindDir + 1.1 * vec2(cos(ang), sin(ang)));
+      float lambda = 1.9 * pow(0.77, fi) * (0.85 + 0.3 * fract(fi * 0.618));
       float k = 6.2831853 / lambda;
       float w = sqrt(9.81 * k);
-      float amp = lambda * 0.018 * (0.5 + 0.5 * uSeaState);
+      float amp = lambda * 0.009 * (0.5 + 0.5 * uSeaState);
       float th = k * dot(d, p) - w * uTime + fi * 4.1;
       // Fade each ripple as it shrinks below a pixel.
       float px = dist * 0.0015 + 0.002;
@@ -179,14 +179,14 @@ const fragmentShader = /* glsl */ `
     }
     float capThreshold = mix(0.92, 0.55, clamp(uSeaState - 0.6, 0.0, 1.0));
     float caps = smoothstep(capThreshold, capThreshold + 0.18, vCrest) * smoothstep(0.7, 1.3, uSeaState);
-    float detail = fbm(vWorld.xz * 0.9 + vec2(uTime * 0.05, 0.0));
-    float detail2 = fbm(vWorld.xz * 3.1 - vec2(0.0, uTime * 0.08));
-    float wakeFoam = smoothstep(0.1, 0.9, wake * (0.55 + 0.9 * detail) - detail2 * 0.25);
+    float detail = fbm(vWorld.xz * 1.4 + vec2(uTime * 0.05, 0.0));
+    float detail2 = fbm(vWorld.xz * 4.3 - vec2(0.0, uTime * 0.08));
+    float wakeFoam = smoothstep(0.25, 0.85, wake * (0.3 + 1.2 * detail) - detail2 * 0.35);
     float capFoam = smoothstep(0.35, 0.75, caps * (0.4 + detail));
     float foam = clamp(max(wakeFoam, capFoam), 0.0, 1.0);
     // Thin bubbly water under the foam turns turquoise.
     col = mix(col, col + vec3(0.02, 0.09, 0.09) * sunUp, clamp(wake * 1.5, 0.0, 1.0) * (1.0 - fresnel));
-    vec3 foamCol = vec3(0.9, 0.95, 0.97) * (0.35 + 0.65 * max(dot(N, uSunDir), 0.0)) * (0.3 + 0.7 * sunUp) + sky * 0.08;
+    vec3 foamCol = vec3(0.92, 0.96, 0.98) * (0.55 + 0.45 * max(dot(N, uSunDir), 0.0)) * (0.35 + 0.65 * sunUp) * 1.6 + sky * 0.15;
     col = mix(col, foamCol, foam * 0.92);
 
     // Haze toward the horizon.
