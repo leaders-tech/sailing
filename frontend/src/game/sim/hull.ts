@@ -1,0 +1,48 @@
+/*
+Hull shape of a yacht as plain math: half-beam, sheer (deck edge) height, keel-line depth and the
+U-shaped cross section. Both the 3D model (render/yachtModel.ts) and buoyancy (sim/buoyancy.ts) use it.
+Edit this file to change the hull lines. Do not copy it; add a new shape function for a new hull type.
+
+Local frame: x = starboard, y = up, z = aft (bow at -z), y = 0 is the design waterline.
+s = 0 at the bow and 1 at the transom.
+*/
+
+import type { YachtSpec } from "./yachts";
+
+export interface HullShape {
+  halfBeam(s: number): number;
+  sheer(s: number): number;
+  bottom(s: number): number;
+  z(s: number): number;
+}
+
+export function hullShape(spec: YachtSpec): HullShape {
+  return {
+    halfBeam: (s) => {
+      const b = spec.beam / 2;
+      if (s < 0.58) return b * Math.pow(Math.sin((Math.PI / 2) * (s / 0.58)), 0.72);
+      const t = (s - 0.58) / 0.42;
+      return b * (1 - 0.2 * t * t);
+    },
+    sheer: (s) => spec.freeboard + 0.28 * Math.pow(1 - s, 2.2) - 0.04 * s,
+    bottom: (s) => -0.06 - 0.42 * Math.pow(Math.sin(Math.PI * (0.06 + 0.86 * s)), 0.8) + (s > 0.93 ? (s - 0.93) * 1.5 : 0),
+    z: (s) => -spec.loa / 2 + s * spec.loa,
+  };
+}
+
+/**
+ * A point on the hull section at station s. t runs from 0 (deck edge) to 1 (keel line).
+ * Returns x (always >= 0, multiply by the side) and y.
+ */
+export function sectionPoint(shape: HullShape, s: number, t: number): { x: number; y: number } {
+  const b = shape.halfBeam(s);
+  const top = shape.sheer(s);
+  const bot = shape.bottom(s);
+  return { x: b * (1 - Math.pow(t, 2.6)), y: top + (bot - top) * Math.pow(t, 0.75) };
+}
+
+/** Height of the hull bottom at station s and side fraction u (0 = centreline, 1 = deck edge). */
+export function hullBottomAt(shape: HullShape, s: number, u: number): number {
+  const t = Math.pow(Math.max(0, 1 - Math.min(1, Math.abs(u))), 1 / 2.6);
+  return sectionPoint(shape, s, t).y;
+}
