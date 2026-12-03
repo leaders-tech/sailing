@@ -29,7 +29,8 @@ async function signUp(page: Page, name: string) {
 }
 
 test("a player signs up, logs out, and logs back in from the start screen", async ({ page }) => {
-  test.setTimeout(120_000);
+  // Every click waits for animation frames, and software WebGL draws them slowly.
+  test.setTimeout(300_000);
   const name = `sailor${Date.now().toString(36).slice(-6)}`;
   await openGame(page);
   await expect(page.getByText("Playing as a guest")).toBeVisible();
