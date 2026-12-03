@@ -79,8 +79,8 @@ export function SailingPage() {
       {telemetry && started ? <Hud t={telemetry} showHelp={showHelp} onToggleHelp={() => setShowHelp((v) => !v)} onAction={onAction} /> : null}
       {game && started && showMap ? <MapPanel game={game} onClose={() => setShowMap(false)} /> : null}
       {!started ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-slate-950/60 via-slate-950/20 to-slate-950/60 p-4">
-          <div className="max-w-2xl rounded-3xl bg-slate-950/60 p-8 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur-md">
+        <div className="absolute inset-0 flex overflow-y-auto bg-gradient-to-b from-slate-950/60 via-slate-950/20 to-slate-950/60 p-4">
+          <div className="m-auto max-w-2xl rounded-3xl bg-slate-950/60 p-8 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur-md">
             <h1 className="text-4xl font-semibold tracking-tight">Windward</h1>
             <p className="mt-2 text-sky-100/80">A sailing simulator. Real wind, real sail trim, open water.</p>
             <ul className="mt-5 space-y-1.5 text-sm text-white/80">

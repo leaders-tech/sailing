@@ -7,6 +7,9 @@ Copy a test pattern here when you add another game mode or screen.
 
 import { expect, test } from "@playwright/test";
 
+// The headless browser draws WebGL in software, so a smaller window keeps each frame quick.
+test.use({ viewport: { width: 800, height: 500 } });
+
 test("game starts and the boat sails", async ({ page }) => {
   test.setTimeout(240_000);
   const errors: string[] = [];
