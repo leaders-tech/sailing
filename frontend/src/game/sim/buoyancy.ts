@@ -4,6 +4,8 @@ columns (stations x side strips) from the real hull shape. Each frame the water 
 over every column, the submerged part of each column gives a buoyant force, and the forces and their
 moments move three rigid-body motions: heave (up/down), pitch, and extra roll from the waves.
 Heel from boat.ts is an input, so a heeled hull immerses its lee side and rises instead of sinking.
+Added mass and water damping only act on the wet part of the hull, so a hull that leaves a crest
+falls with full gravity, and damping uses the speed relative to the moving water surface.
 Edit this file to change how the boat floats. Copy its test file when adding another hull model.
 */
 
@@ -53,10 +55,15 @@ export interface FloatState {
   /** Extra roll from the waves on top of the physics heel, rad (+ = starboard down). */
   roll: number;
   rollVel: number;
+  /** Mean water level and water pitch under the hull at the last step (to know how fast the sea moves). */
+  waterLevel: number;
+  waterPitch: number;
+  /** False until the first step has measured the water. */
+  hasWater: boolean;
 }
 
 export function createFloatState(): FloatState {
-  return { heave: 0, heaveVel: 0, pitch: 0, pitchVel: 0, roll: 0, rollVel: 0 };
+  return { heave: 0, heaveVel: 0, pitch: 0, pitchVel: 0, roll: 0, rollVel: 0, waterLevel: 0, waterPitch: 0, hasWater: false };
 }
 
 /** Result of one hydrostatic evaluation, for tests and debugging. */
@@ -74,8 +81,12 @@ export class Hydrostatics {
   private rho: number;
   /** Fore/aft centre of gravity (= centre of buoyancy at rest), m. */
   private cgZ: number;
-  private heaveMass: number;
+  /** Submerged volume at rest, m³: used to tell how wet the hull is. */
+  private restVolume: number;
+  private addedHeaveMass: number;
   private pitchInertia: number;
+  private addedPitchInertia: number;
+  private pitchLever: number;
   private rollInertia: number;
   private heaveDamp: number;
   private pitchDamp: number;
@@ -102,6 +113,7 @@ export class Hydrostatics {
     const rest = this.evaluate(createFloatState(), 0, new Float64Array(n));
     this.rho = spec.mass / Math.max(1e-6, rest.volume);
     this.cgZ = -rest.pitchMoment / (rest.force || 1);
+    this.restVolume = rest.volume;
 
     // Stiffness from the waterplane gives sensible damping for each motion.
     let wpArea = 0;
@@ -114,14 +126,20 @@ export class Hydrostatics {
     }
     const kHeave = this.rho * G * wpArea;
     const kPitch = this.rho * G * wpPitch;
-    // Added mass of the water moved with the hull makes motions slower and heavier.
-    this.heaveMass = spec.mass * 1.8;
-    this.pitchInertia = spec.mass * (0.27 * spec.loa) ** 2 * 1.6;
+    // Added mass: water that moves with the hull. It only exists while the hull is wet, so a hull
+    // thrown clear of a crest is just its own mass and falls with full gravity.
+    this.addedHeaveMass = spec.mass * 0.8;
+    this.pitchInertia = spec.mass * (0.27 * spec.loa) ** 2;
+    this.addedPitchInertia = this.pitchInertia * 0.6;
     this.rollInertia = spec.mass * (0.36 * spec.beam) ** 2 * 1.3;
     this.rollStiffness = spec.mass * G * spec.gm;
-    this.heaveDamp = 2 * 0.32 * Math.sqrt(kHeave * this.heaveMass);
-    this.pitchDamp = 2 * 0.3 * Math.sqrt(kPitch * this.pitchInertia);
+    // Light damping (fractions of critical) so the hull answers the waves quickly.
+    this.heaveDamp = 2 * 0.3 * Math.sqrt(kHeave * (spec.mass + this.addedHeaveMass));
+    this.pitchDamp = 2 * 0.24 * Math.sqrt(kPitch * (this.pitchInertia + this.addedPitchInertia));
     this.rollDamp = 2 * 0.22 * Math.sqrt(this.rollStiffness * this.rollInertia);
+    let lever = 0;
+    for (const c of columns) lever += c.area * (c.z - this.cgZ) ** 2;
+    this.pitchLever = lever;
   }
 
   /**
@@ -206,32 +224,55 @@ export class Hydrostatics {
   ) {
     const { xs, zs } = this.samplePoints(state, heel, x, z, heading);
     const water = this.water;
+    const cols = this.columns;
     let mean = 0;
     let areaSum = 0;
+    let slope = 0;
     for (let i = 0; i < water.length; i++) {
       water[i] = waterHeight(xs[i], zs[i]);
-      mean += water[i] * this.columns[i].area;
-      areaSum += this.columns[i].area;
+      mean += water[i] * cols[i].area;
+      areaSum += cols[i].area;
     }
     mean /= areaSum;
+    // Fit a fore/aft slope through the water heights: the pitch the sea "wants" (bow-up +).
+    for (let i = 0; i < water.length; i++) slope += cols[i].area * (cols[i].z - this.cgZ) * (water[i] - mean);
+    const waterPitch = Math.atan(-slope / this.pitchLever);
+    // How fast the water under the hull rises and tilts. Damping works against motion relative
+    // to the water, so the hull rides the waves instead of lagging behind them.
+    let waterVel = 0;
+    let waterPitchVel = 0;
+    if (state.hasWater && dt > 0) {
+      waterVel = (mean - state.waterLevel) / dt;
+      waterPitchVel = (waterPitch - state.waterPitch) / dt;
+    }
+    state.waterLevel = mean;
+    state.waterPitch = waterPitch;
+    state.hasWater = true;
+
     const flat = this.flat.fill(mean);
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
     const h = dt / steps;
+    const weight = this.mass * G;
     for (let n = 0; n < steps; n++) {
       const wet = this.evaluate(state, heel, water);
       // boat.ts already handles the calm-water righting moment of the heel, so only the
       // difference made by the waves rolls the hull here, plus a spring back to the physics heel.
       const calm = this.evaluate(state, heel, flat);
-      const weight = this.mass * G;
-      const heaveAcc = (wet.force - weight - this.heaveDamp * state.heaveVel) / this.heaveMass;
+      // 0 = flying clear of the water, 1 = floating normally (more when pushed under).
+      const wetness = Math.min(1.5, wet.volume / this.restVolume);
+      const heaveMass = this.mass + this.addedHeaveMass * Math.min(1, wetness);
+      const pitchInertia = this.pitchInertia + this.addedPitchInertia * Math.min(1, wetness);
+      const heaveDrag = this.heaveDamp * Math.min(1, wetness) * (state.heaveVel - waterVel);
+      const pitchDrag = this.pitchDamp * Math.min(1, wetness) * (state.pitchVel - waterPitchVel);
+      const heaveAcc = (wet.force - weight - heaveDrag) / heaveMass;
       const gravityPitch = Math.cos(state.pitch) * this.cgZ * weight;
-      const pitchAcc = (wet.pitchMoment + gravityPitch - this.pitchDamp * state.pitchVel) / this.pitchInertia;
+      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag) / pitchInertia;
       const rollAcc =
         (wet.rollMoment - calm.rollMoment - this.rollStiffness * state.roll - this.rollDamp * state.rollVel) / this.rollInertia;
       state.heaveVel += heaveAcc * h;
       state.pitchVel += pitchAcc * h;
       state.rollVel += rollAcc * h;
-      state.heave = Math.min(4, Math.max(-4, state.heave + state.heaveVel * h));
+      state.heave = Math.min(9, Math.max(-9, state.heave + state.heaveVel * h));
       state.pitch = Math.min(0.6, Math.max(-0.6, state.pitch + state.pitchVel * h));
       state.roll = Math.min(0.5, Math.max(-0.5, state.roll + state.rollVel * h));
     }
