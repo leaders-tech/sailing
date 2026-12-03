@@ -1,0 +1,239 @@
+/*
+Hydrostatics: floats the hull on the waves with Archimedes' law. The hull is cut into vertical
+columns (stations x side strips) from the real hull shape. Each frame the water height is sampled
+over every column, the submerged part of each column gives a buoyant force, and the forces and their
+moments move three rigid-body motions: heave (up/down), pitch, and extra roll from the waves.
+Heel from boat.ts is an input, so a heeled hull immerses its lee side and rises instead of sinking.
+Edit this file to change how the boat floats. Copy its test file when adding another hull model.
+*/
+
+import { hullBottomAt, hullShape } from "./hull";
+import type { YachtSpec } from "./yachts";
+
+const RHO = 1025;
+const G = 9.81;
+
+export interface HullColumn {
+  /** Column centre in the boat frame (x = starboard, z = aft), m. */
+  x: number;
+  z: number;
+  /** Hull bottom and deck heights of the column, m (y = 0 is the design waterline). */
+  bottom: number;
+  top: number;
+  /** Plan area of the column, m². */
+  area: number;
+}
+
+/** Cut the hull into `stations` x (2 * `strips`) vertical columns. */
+export function buildHullColumns(spec: YachtSpec, stations = 10, strips = 4): HullColumn[] {
+  const shape = hullShape(spec);
+  const cols: HullColumn[] = [];
+  for (let i = 0; i < stations; i++) {
+    const s = (i + 0.5) / stations;
+    const b = shape.halfBeam(s);
+    const dz = spec.loa / stations;
+    for (let j = 0; j < strips; j++) {
+      const u = (j + 0.5) / strips;
+      const bottom = hullBottomAt(shape, s, u);
+      const top = shape.sheer(s);
+      for (const side of [-1, 1]) {
+        cols.push({ x: side * u * b, z: shape.z(s), bottom, top, area: (b / strips) * dz });
+      }
+    }
+  }
+  return cols;
+}
+
+export interface FloatState {
+  heave: number;
+  heaveVel: number;
+  /** Bow-up pitch, rad. */
+  pitch: number;
+  pitchVel: number;
+  /** Extra roll from the waves on top of the physics heel, rad (+ = starboard down). */
+  roll: number;
+  rollVel: number;
+}
+
+export function createFloatState(): FloatState {
+  return { heave: 0, heaveVel: 0, pitch: 0, pitchVel: 0, roll: 0, rollVel: 0 };
+}
+
+/** Result of one hydrostatic evaluation, for tests and debugging. */
+export interface HydroResult {
+  force: number; // upward buoyancy, N
+  pitchMoment: number; // bow-up moment about the boat origin, N·m
+  rollMoment: number; // starboard-down moment, N·m
+  volume: number; // submerged volume, m³
+}
+
+export class Hydrostatics {
+  readonly columns: HullColumn[];
+  readonly mass: number;
+  /** Effective water density so the hull floats exactly on its design waterline at rest. */
+  private rho: number;
+  /** Fore/aft centre of gravity (= centre of buoyancy at rest), m. */
+  private cgZ: number;
+  private heaveMass: number;
+  private pitchInertia: number;
+  private rollInertia: number;
+  private heaveDamp: number;
+  private pitchDamp: number;
+  private rollDamp: number;
+  private rollStiffness: number;
+  private sampleX: Float64Array;
+  private sampleZ: Float64Array;
+  private water: Float64Array;
+  private flat: Float64Array;
+
+  constructor(spec: YachtSpec, columns = buildHullColumns(spec)) {
+    this.columns = columns;
+    this.mass = spec.mass;
+    const n = columns.length;
+    this.sampleX = new Float64Array(n);
+    this.sampleZ = new Float64Array(n);
+    this.water = new Float64Array(n);
+    this.flat = new Float64Array(n);
+
+    // Calibrate: the column model is rough, so scale its density to give the real displacement
+    // at the design waterline, and put the CG over the centre of buoyancy so the boat floats level.
+    this.rho = RHO;
+    this.cgZ = 0;
+    const rest = this.evaluate(createFloatState(), 0, new Float64Array(n));
+    this.rho = spec.mass / Math.max(1e-6, rest.volume);
+    this.cgZ = -rest.pitchMoment / (rest.force || 1);
+
+    // Stiffness from the waterplane gives sensible damping for each motion.
+    let wpArea = 0;
+    let wpPitch = 0;
+    for (const c of columns) {
+      if (c.bottom < 0 && c.top > 0) {
+        wpArea += c.area;
+        wpPitch += c.area * (c.z - this.cgZ) ** 2;
+      }
+    }
+    const kHeave = this.rho * G * wpArea;
+    const kPitch = this.rho * G * wpPitch;
+    // Added mass of the water moved with the hull makes motions slower and heavier.
+    this.heaveMass = spec.mass * 1.8;
+    this.pitchInertia = spec.mass * (0.27 * spec.loa) ** 2 * 1.6;
+    this.rollInertia = spec.mass * (0.36 * spec.beam) ** 2 * 1.3;
+    this.rollStiffness = spec.mass * G * spec.gm;
+    this.heaveDamp = 2 * 0.32 * Math.sqrt(kHeave * this.heaveMass);
+    this.pitchDamp = 2 * 0.3 * Math.sqrt(kPitch * this.pitchInertia);
+    this.rollDamp = 2 * 0.22 * Math.sqrt(this.rollStiffness * this.rollInertia);
+  }
+
+  /**
+   * Buoyancy of the hull at a pose. `heel` is the physics heel; `water[i]` is the water height
+   * over column i (same order as `columns`), in metres relative to the same level as heave.
+   */
+  evaluate(state: FloatState, heel: number, water: ArrayLike<number>): HydroResult {
+    const roll = heel + state.roll;
+    const cr = Math.cos(-roll);
+    const sr = Math.sin(-roll);
+    const cp = Math.cos(state.pitch);
+    const sp = Math.sin(state.pitch);
+    let force = 0;
+    let pitchMoment = 0;
+    let rollMoment = 0;
+    let volume = 0;
+    const cols = this.columns;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      // Rotate both ends of the column: roll about z first, then pitch about x (same as the 3D model).
+      const bx = c.x * cr - c.bottom * sr;
+      const by0 = c.x * sr + c.bottom * cr;
+      const by = by0 * cp - c.z * sp + state.heave;
+      const bz = by0 * sp + c.z * cp;
+      const tx = c.x * cr - c.top * sr;
+      const ty0 = c.x * sr + c.top * cr;
+      const ty = ty0 * cp - c.z * sp + state.heave;
+      const tz = ty0 * sp + c.z * cp;
+      const lo = Math.min(by, ty);
+      const span = Math.max(Math.abs(ty - by), 0.05);
+      const f = Math.min(1, Math.max(0, (water[i] - lo) / span));
+      if (f <= 0) continue;
+      const v = c.area * (c.top - c.bottom) * f;
+      const fy = this.rho * G * v;
+      // The buoyant force acts at the middle of the wet part of the column.
+      const k = by <= ty ? f * 0.5 : 1 - f * 0.5;
+      const px = bx + (tx - bx) * k;
+      const pz = bz + (tz - bz) * k;
+      force += fy;
+      volume += v;
+      pitchMoment += -pz * fy;
+      rollMoment += -px * fy;
+    }
+    return { force, pitchMoment, rollMoment, volume };
+  }
+
+  /**
+   * Where to sample the water for each column, in world coordinates, for a boat at (x, z)
+   * with the given heading (radians clockwise from north, bow toward -z at heading 0).
+   */
+  samplePoints(state: FloatState, heel: number, x: number, z: number, heading: number): { xs: Float64Array; zs: Float64Array } {
+    const roll = heel + state.roll;
+    const cr = Math.cos(-roll);
+    const sr = Math.sin(-roll);
+    const cp = Math.cos(state.pitch);
+    const sp = Math.sin(state.pitch);
+    const ch = Math.cos(-heading);
+    const sh = Math.sin(-heading);
+    this.columns.forEach((c, i) => {
+      // Column point at the design waterline, rotated like the hull.
+      const lx = c.x * cr;
+      const ly = c.x * sr;
+      const lz = ly * sp + c.z * cp;
+      this.sampleX[i] = x + lx * ch + lz * sh;
+      this.sampleZ[i] = z - lx * sh + lz * ch;
+    });
+    return { xs: this.sampleX, zs: this.sampleZ };
+  }
+
+  /**
+   * Advance the float motion by dt seconds. Samples the water once, then integrates in small steps.
+   * `waterHeight(x, z)` gives the sea surface height at a world point.
+   */
+  step(
+    state: FloatState,
+    heel: number,
+    x: number,
+    z: number,
+    heading: number,
+    waterHeight: (x: number, z: number) => number,
+    dt: number,
+  ) {
+    const { xs, zs } = this.samplePoints(state, heel, x, z, heading);
+    const water = this.water;
+    let mean = 0;
+    let areaSum = 0;
+    for (let i = 0; i < water.length; i++) {
+      water[i] = waterHeight(xs[i], zs[i]);
+      mean += water[i] * this.columns[i].area;
+      areaSum += this.columns[i].area;
+    }
+    mean /= areaSum;
+    const flat = this.flat.fill(mean);
+    const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+    const h = dt / steps;
+    for (let n = 0; n < steps; n++) {
+      const wet = this.evaluate(state, heel, water);
+      // boat.ts already handles the calm-water righting moment of the heel, so only the
+      // difference made by the waves rolls the hull here, plus a spring back to the physics heel.
+      const calm = this.evaluate(state, heel, flat);
+      const weight = this.mass * G;
+      const heaveAcc = (wet.force - weight - this.heaveDamp * state.heaveVel) / this.heaveMass;
+      const gravityPitch = Math.cos(state.pitch) * this.cgZ * weight;
+      const pitchAcc = (wet.pitchMoment + gravityPitch - this.pitchDamp * state.pitchVel) / this.pitchInertia;
+      const rollAcc =
+        (wet.rollMoment - calm.rollMoment - this.rollStiffness * state.roll - this.rollDamp * state.rollVel) / this.rollInertia;
+      state.heaveVel += heaveAcc * h;
+      state.pitchVel += pitchAcc * h;
+      state.rollVel += rollAcc * h;
+      state.heave = Math.min(4, Math.max(-4, state.heave + state.heaveVel * h));
+      state.pitch = Math.min(0.6, Math.max(-0.6, state.pitch + state.pitchVel * h));
+      state.roll = Math.min(0.5, Math.max(-0.5, state.roll + state.rollVel * h));
+    }
+  }
+}

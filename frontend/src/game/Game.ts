@@ -13,6 +13,7 @@ import { MarkBuoys } from "./render/marks";
 import { Ocean } from "./render/ocean";
 import { Spray } from "./render/spray";
 import { YachtModel } from "./render/yachtModel";
+import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { apparentWind, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { Course, windwardLeewardCourse } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
@@ -81,13 +82,9 @@ export class Game {
   private fpsTime = 0;
   private fps = 60;
   private windNow = { fromDir: 0, speed: 0 };
-  // Boat motion on the waves (visual): heave, pitch, roll springs.
-  private heave = 0;
-  private heaveVel = 0;
-  private pitch = 0;
-  private pitchVel = 0;
-  private waveRoll = 0;
-  private waveRollVel = 0;
+  // Boat motion on the waves (visual): heave, pitch, and wave roll from hull buoyancy.
+  private hydro: Hydrostatics;
+  private float = createFloatState();
   private lastBowImmersion = 0;
   private targetSeaState: number;
   private container: HTMLElement;
@@ -125,6 +122,7 @@ export class Game {
     this.ocean.material.uniforms.uHorizon.value.copy(this.env.horizon);
     this.scene.add(this.ocean.mesh);
 
+    this.hydro = new Hydrostatics(this.spec);
     this.yacht = new YachtModel(this.spec);
     this.scene.add(this.yacht.group);
     this.spray = new Spray();
@@ -323,30 +321,15 @@ export class Game {
     const rx = Math.cos(b.heading);
     const rz = Math.sin(b.heading);
 
-    // Float the hull on the waves with springs, so it has weight instead of sticking to the surface.
+    // Float the hull on the waves with Archimedes' law over a grid of hull columns.
     const L = 2.9;
-    const W = 1.0;
     const hBow = this.waterHeight(b.x + fx * L, b.z + fz * L);
-    const hStern = this.waterHeight(b.x - fx * L, b.z - fz * L);
-    const hPort = this.waterHeight(b.x - rx * W, b.z - rz * W);
-    const hStbd = this.waterHeight(b.x + rx * W, b.z + rz * W);
-    const heaveTarget = (hBow + hStern + hPort + hStbd) / 4 - 0.02;
-    const pitchTarget = Math.atan2(hBow - hStern, 2 * L) * 0.85;
-    const rollTarget = Math.atan2(hPort - hStbd, 2 * W) * 0.5;
-    if (dt > 0) {
-      const spring = (x: number, v: number, target: number, w: number, zeta: number) => {
-        const a = (target - x) * w * w - 2 * zeta * w * v;
-        v += a * dt;
-        return [x + v * dt, v] as const;
-      };
-      [this.heave, this.heaveVel] = spring(this.heave, this.heaveVel, heaveTarget, 3.2, 0.55);
-      [this.pitch, this.pitchVel] = spring(this.pitch, this.pitchVel, pitchTarget, 3.0, 0.5);
-      [this.waveRoll, this.waveRollVel] = spring(this.waveRoll, this.waveRollVel, rollTarget, 2.4, 0.4);
-    }
+    if (dt > 0) this.hydro.step(this.float, b.heel, b.x, b.z, b.heading, this.waterHeight, dt);
+    const fl = this.float;
 
     const g = this.yacht.group;
-    g.position.set(b.x, this.heave, b.z);
-    g.rotation.set(this.pitch, -b.heading, -(b.heel + this.waveRoll), "YXZ");
+    g.position.set(b.x, fl.heave, b.z);
+    g.rotation.set(fl.pitch, -b.heading, -(b.heel + fl.roll), "YXZ");
     g.updateMatrixWorld(true);
 
     if (this.forces) {
