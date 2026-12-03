@@ -1,6 +1,7 @@
 /*
 Procedural 3D yacht: hull, deck, cabin, keel, rudder, rig, and sails whose shape follows
-the physics (sail angle, fullness, luffing flutter, boom swing on gybes).
+the physics (sail angle, fullness, luffing flutter, boom swing on gybes). The main lowers onto the
+boom in folds, the jib rolls up around the forestay, and the gennaker is a cloth (gennakerCloth.ts).
 Edit this file to change how the boat looks. Boat size comes from sim/yachts.ts.
 
 Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the waterline.
@@ -8,6 +9,7 @@ Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the
 
 import * as THREE from "three";
 import type { SailResult } from "../sim/boat";
+import { GennakerCloth } from "./gennakerCloth";
 import { hullShape, sectionPoint, type HullShape } from "../sim/hull";
 import { clamp, DEG, smoothstep } from "../sim/math";
 import type { YachtSpec } from "../sim/yachts";
@@ -209,37 +211,32 @@ class SailMesh {
   }
 
   /**
-   * luff(v): point on the luff at height fraction v. chordLen(v): chord length at v.
-   * angle: signed sail angle (+ = starboard). depth: camber fraction. flutter: 0..1.
+   * row(fv, out) describes each horizontal row of the sail at height fraction fv: where the luff
+   * point is, the chord length, the sail angle (+ = starboard), camber depth, flutter (0..1), and a
+   * sideways offset (used for folds when the sail is lowered).
    */
-  update(
-    luff: (v: number, out: THREE.Vector3) => void,
-    chordLen: (v: number) => number,
-    angle: number,
-    twist: number,
-    depth: number,
-    flutter: number,
-    time: number,
-  ) {
-    const p = new THREE.Vector3();
-    const side = angle >= 0 ? 1 : -1;
+  update(row: (fv: number, out: SailRow) => void, time: number) {
+    const r: SailRow = { luff: new THREE.Vector3(), chord: 0, angle: 0, depth: 0, flutter: 0, lateral: 0 };
     for (let v = 0; v < this.nv; v++) {
       const fv = v / (this.nv - 1);
-      luff(fv, p);
-      const a = angle + side * twist * fv;
+      r.lateral = 0;
+      row(fv, r);
+      const p = r.luff;
+      const a = r.angle;
+      const side = a >= 0 ? 1 : -1;
       const dx = Math.sin(a);
       const dz = Math.cos(a);
       // Leeward normal (horizontal).
       const nx = side * Math.cos(a);
       const nz = -side * Math.sin(a);
-      const len = chordLen(fv);
+      const len = r.chord;
       for (let u = 0; u < this.nu; u++) {
         const fu = u / (this.nu - 1);
         // Camber peaks at about 40% of the chord.
         const camberShape = Math.pow(fu, 0.8) * Math.pow(1 - fu, 1.1) * 2.6;
-        let off = camberShape * depth * len;
-        if (flutter > 0) {
-          off += Math.sin(time * 17 - fu * 9 + fv * 3) * flutter * 0.07 * len * fu * (1 - fv * 0.5);
+        let off = camberShape * r.depth * len + r.lateral;
+        if (r.flutter > 0) {
+          off += Math.sin(time * 17 - fu * 9 + fv * 3) * r.flutter * 0.07 * len * fu * (1 - fv * 0.5);
         }
         const o = (v * this.nu + u) * 3;
         this.pos[o] = p.x + dx * len * fu + nx * off;
@@ -252,11 +249,27 @@ class SailMesh {
   }
 }
 
+interface SailRow {
+  luff: THREE.Vector3;
+  chord: number;
+  angle: number;
+  depth: number;
+  flutter: number;
+  lateral: number;
+}
+
 export interface YachtVisualInput {
   main: SailResult;
   jib: SailResult;
+  gennaker: SailResult;
   mainSheet: number;
   jibSheet: number;
+  gennakerSheet: number;
+  /** How much of each sail is set, 0..1. */
+  mainHoist: number;
+  jibHoist: number;
+  gennakerHoist: number;
+  apparentSpeed: number;
   rudder: number;
   apparentAngle: number;
   time: number;
@@ -273,6 +286,8 @@ export class YachtModel {
   private jib: SailMesh;
   private mainSheetLine: THREE.Line;
   private jibSheetLine: THREE.Line;
+  private furledJib: THREE.Mesh;
+  private gennaker: GennakerCloth;
   private mainAngle = 0;
   private mainAngleVel = 0;
   private jibAngle = 0;
@@ -437,6 +452,39 @@ export class YachtModel {
     this.mainSheetLine.frustumCulled = false;
     this.jibSheetLine.frustumCulled = false;
     this.group.add(this.mainSheetLine, this.jibSheetLine);
+
+    // Roller-furled jib: a tube of rolled sail along the forestay that gets fatter as the jib rolls up.
+    const tack = this.jibTack();
+    const jibHead = this.jibHead();
+    const furlGeo = new THREE.CylinderGeometry(1, 1, tack.distanceTo(jibHead) * 0.97, 10, 1, true);
+    this.furledJib = add(furlGeo, sailMat);
+    this.furledJib.position.copy(tack).lerp(jibHead, 0.5);
+    this.furledJib.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), jibHead.clone().sub(tack).normalize());
+
+    // Gennaker in its bow hatch, with the retractable bowsprit.
+    const hatchMat = new THREE.MeshStandardMaterial({ color: 0x1d1f22, roughness: 0.6 });
+    this.disposables.push(hatchMat);
+    const hatchPos = new THREE.Vector3(0, shape.sheer(0.04) + 0.05, shape.z(0.05));
+    const hatchRing = add(new THREE.CylinderGeometry(0.12, 0.12, 0.03, 16), hatchMat);
+    hatchRing.position.copy(hatchPos).add(new THREE.Vector3(0, -0.01, 0));
+    this.gennaker = new GennakerCloth({
+      hatch: hatchPos,
+      bowspritEnd: new THREE.Vector3(0, shape.sheer(0) + 0.02, -spec.loa / 2 - spec.bowspritLength),
+      head: new THREE.Vector3(0, deckAtMast + spec.forestayHeight + 0.5, mastZ - 0.12),
+      sheetBlock: new THREE.Vector3(spec.beam * 0.47, shape.sheer(0.85) + 0.1, shape.z(0.85)),
+      luff: spec.gennakerLuff,
+      foot: spec.gennakerFoot,
+    });
+    this.group.add(this.gennaker.mesh, this.gennaker.bowsprit, this.gennaker.sheetLine);
+  }
+
+  private jibTack(): THREE.Vector3 {
+    const shape = hullShape(this.spec);
+    return new THREE.Vector3(0, shape.sheer(0.02) + 0.12, -this.spec.loa / 2 + 0.25);
+  }
+
+  private jibHead(): THREE.Vector3 {
+    return new THREE.Vector3(0, this.deckY + this.spec.forestayHeight - 0.3, -this.spec.mastX - 0.05);
   }
 
   /** Where a camera stands at the helm, in local coordinates. */
@@ -465,29 +513,83 @@ export class YachtModel {
     const mastZ = -spec.mastX;
     const boomY = deck + spec.boomHeight;
     const headY = deck + spec.mastHeight - 0.25;
-    const luffMain = (v: number, out: THREE.Vector3) => out.set(0, boomY + 0.05 + v * (headY - boomY), mastZ + 0.07);
     const chordMain = (v: number) => (spec.boomLength - 0.1) * (1 - v) * (1 - v * 0.12) + 0.12 * v;
 
     const flutterOf = (r: SailResult) => (r.state === "luffing" || r.state === "eased" ? 1 - smoothstep(0, 4 * DEG, r.aoa) : 0);
     const fullness = (r: SailResult) => 0.02 + 0.1 * smoothstep(1 * DEG, 8 * DEG, r.aoa);
-    this.main.update(luffMain, chordMain, this.mainAngle, (6 + input.mainSheet * 10) * DEG, fullness(input.main), flutterOf(input.main), input.time);
 
-    const shape = hullShape(spec);
-    const tack = new THREE.Vector3(0, shape.sheer(0.02) + 0.12, -spec.loa / 2 + 0.25);
-    const jibHead = new THREE.Vector3(0, deck + spec.forestayHeight - 0.3, mastZ - 0.05);
-    const luffJib = (v: number, out: THREE.Vector3) => out.copy(tack).lerp(jibHead, v);
+    // Mainsail: rows below `cut` are lowered and lie folded on the boom (flaked side to side);
+    // the rest is set like a smaller sail. A reefed main is the same picture with a partial cut.
+    const mainHoist = clamp(input.mainHoist, 0, 1);
+    const cut = 1 - mainHoist;
+    const stack = 0.2; // height of the folded pile on the boom, m
+    const mainTwist = (6 + input.mainSheet * 10) * DEG;
+    const mainDepth = fullness(input.main);
+    const mainFlutter = flutterOf(input.main);
+    this.main.mesh.visible = true;
+    this.main.update((fv, r) => {
+      if (fv < cut - 1e-6) {
+        const k = fv / Math.max(cut, 1e-6);
+        r.luff.set(0, boomY + 0.06 + k * stack * cut, mastZ + 0.07);
+        r.chord = (spec.boomLength - 0.2) * (1 - 0.15 * k);
+        r.angle = this.mainAngle;
+        r.depth = 0;
+        r.flutter = 0;
+        // Flakes alternate side to side, so the lowered sail looks like a folded pile.
+        const row = Math.round(fv * (this.main.nv - 1));
+        r.lateral = (row % 2 === 0 ? 1 : -1) * 0.08;
+        return;
+      }
+      const v = mainHoist > 0 ? (fv - cut) / mainHoist : 0;
+      r.luff.set(0, boomY + 0.06 + stack * cut + v * mainHoist * (headY - boomY), mastZ + 0.07);
+      r.chord = chordMain(v);
+      r.angle = this.mainAngle + (this.mainAngle >= 0 ? 1 : -1) * mainTwist * v;
+      r.depth = mainDepth * smoothstep(0, 0.4, mainHoist);
+      r.flutter = mainFlutter;
+    }, input.time);
+
+    // Jib: rolling it up shortens every row from the clew in, toward the forestay.
+    const tack = this.jibTack();
+    const jibHead = this.jibHead();
+    const jibHoist = clamp(input.jibHoist, 0, 1);
     const chordJib = (v: number) => spec.jibFoot * (1 - v) + 0.08 * v;
-    this.jib.update(luffJib, chordJib, this.jibAngle, (5 + input.jibSheet * 10) * DEG, fullness(input.jib) * 1.1, flutterOf(input.jib), input.time + 1.3);
+    const jibTwist = (5 + input.jibSheet * 10) * DEG;
+    const jibDepth = fullness(input.jib) * 1.1 * jibHoist;
+    const jibFlutter = flutterOf(input.jib);
+    this.jib.mesh.visible = jibHoist > 0.03;
+    if (this.jib.mesh.visible) {
+      this.jib.update((fv, r) => {
+        r.luff.copy(tack).lerp(jibHead, fv);
+        r.chord = Math.max(0.02, chordJib(fv) * jibHoist);
+        r.angle = this.jibAngle + (this.jibAngle >= 0 ? 1 : -1) * jibTwist * fv;
+        r.depth = jibDepth;
+        r.flutter = jibFlutter;
+      }, input.time + 1.3);
+    }
+    const roll = 0.018 + 0.06 * (1 - jibHoist);
+    this.furledJib.scale.set(roll, 1, roll);
+    this.furledJib.rotation.y = 0;
+
+    this.gennaker.update({
+      deploy: input.gennakerHoist,
+      sheet: input.gennakerSheet,
+      awa: input.apparentAngle,
+      aws: input.apparentSpeed,
+      state: input.gennaker.state,
+      time: input.time,
+      dt,
+    });
 
     // Sheets: main from boom end to traveller, jib from clew to the cockpit winch.
+    const shape = hullShape(spec);
     const clewX = Math.sin(this.mainAngle) * (spec.boomLength - 0.15);
     const clewZ = mastZ + Math.cos(this.mainAngle) * (spec.boomLength - 0.15);
     const mp = this.mainSheetLine.geometry.getAttribute("position") as THREE.BufferAttribute;
     mp.setXYZ(0, clewX, boomY, clewZ);
     mp.setXYZ(1, clewX * 0.6, shape.sheer(0.78) + 0.05, Math.max(clewZ, spec.loa * 0.22));
     mp.needsUpdate = true;
-    const jibClewX = tack.x + Math.sin(this.jibAngle) * spec.jibFoot;
-    const jibClewZ = tack.z + Math.cos(this.jibAngle) * spec.jibFoot;
+    const jibClewX = tack.x + Math.sin(this.jibAngle) * spec.jibFoot * jibHoist;
+    const jibClewZ = tack.z + Math.cos(this.jibAngle) * spec.jibFoot * jibHoist;
     const jp = this.jibSheetLine.geometry.getAttribute("position") as THREE.BufferAttribute;
     jp.setXYZ(0, jibClewX, tack.y + 0.1, jibClewZ);
     jp.setXYZ(1, Math.sign(this.jibAngle || 1) * spec.beam * 0.36, shape.sheer(0.75) + 0.15, spec.loa * 0.2);
@@ -496,5 +598,6 @@ export class YachtModel {
 
   dispose() {
     for (const d of this.disposables) d.dispose();
+    this.gennaker.dispose();
   }
 }

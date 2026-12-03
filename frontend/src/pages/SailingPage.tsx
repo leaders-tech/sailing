@@ -51,6 +51,9 @@ export function SailingPage() {
     if (a === "camera") g.cycleCamera();
     if (a === "resetCourse") g.resetCourse();
     if (a === "autopilot") g.toggleAutopilot();
+    if (a === "main") g.cycleMain();
+    if (a === "jib") g.cycleJib();
+    if (a === "gennaker") g.toggleGennaker();
     if (a.startsWith("autopilot:")) g.nudgeAutopilot(Number(a.slice("autopilot:".length)));
   };
 
