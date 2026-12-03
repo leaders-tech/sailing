@@ -12,10 +12,14 @@ import * as THREE from "three";
 import type { SailState } from "../sim/boat";
 import { clamp, DEG, smoothstep } from "../sim/math";
 
-const NU = 11; // columns: luff (u = 0) to leech (u = 1)
-const NV = 13; // rows: foot (v = 0) to head (v = 1)
+const NU = 15; // simulated columns: luff (u = 0) to leech (u = 1)
+const NV = 19; // simulated rows: foot (v = 0) to head (v = 1)
 const SUBSTEP = 1 / 90;
-const ITERATIONS = 8;
+const ITERATIONS = 10;
+// The drawn mesh has twice the simulated resolution: in-between points come from a smooth
+// Catmull-Rom curve through the simulated ones, so the cloth looks round, not faceted.
+const RU = (NU - 1) * 2 + 1;
+const RV = (NV - 1) * 2 + 1;
 
 export interface GennakerVisualInput {
   /** 0 = stowed in the bow hatch, 1 = fully set. */
@@ -26,6 +30,8 @@ export interface GennakerVisualInput {
   awa: number;
   aws: number;
   state: SailState;
+  /** Sail angle from the physics, radians, + = clew to starboard. The sheet holds the clew there. */
+  angle: number;
   time: number;
   dt: number;
 }
@@ -50,6 +56,8 @@ export class GennakerCloth {
   private geo: THREE.BufferGeometry;
   private pos: Float32Array;
   private prev: Float32Array;
+  private renderPos: Float32Array;
+  private rowTmp: Float32Array;
   private restU: Float32Array; // rest lengths of constraints, before scaling
   private cons: Int32Array; // pairs of particle indices
   private g: GennakerGeometry;
@@ -65,6 +73,8 @@ export class GennakerCloth {
     const n = NU * NV;
     this.pos = new Float32Array(n * 3);
     this.prev = new Float32Array(n * 3);
+    this.renderPos = new Float32Array(RU * RV * 3);
+    this.rowTmp = new Float32Array(RU * NV * 3);
 
     // Flat design shape: tack at (0, 0), head straight up the luff, clew found from the three sides.
     const leech = Math.sqrt(g.luff * g.luff + g.foot * g.foot) * 0.9;
@@ -95,6 +105,7 @@ export class GennakerCloth {
           link([u + 1, v], [u, v + 1], 1.08);
         }
         if (u < NU - 2) link([u, v], [u + 2, v], 1.12); // bending, keeps it smooth
+        if (v < NV - 2) link([u, v], [u, v + 2], 1.03);
       }
     }
     this.cons = new Int32Array(pairs);
@@ -107,25 +118,25 @@ export class GennakerCloth {
     const red = new THREE.Color(0xd7263d);
     const white = new THREE.Color(0xf5f1e8);
     const navy = new THREE.Color(0x1b2a4a);
-    for (let v = 0; v < NV; v++) {
-      for (let u = 0; u < NU; u++) {
-        const fu = u / (NU - 1);
-        const fv = v / (NV - 1);
+    for (let v = 0; v < RV; v++) {
+      for (let u = 0; u < RU; u++) {
+        const fu = u / (RU - 1);
+        const fv = v / (RV - 1);
         uvs.push(fu, fv);
         // Coloured panels: red body, a white band and a navy head.
         const c = fv > 0.78 ? navy : fv > 0.52 && fv < 0.64 ? white : red;
         colors.push(c.r, c.g, c.b);
-        if (u < NU - 1 && v < NV - 1) {
-          const a = id(u, v);
-          idx.push(a, a + 1, a + NU, a + 1, a + NU + 1, a + NU);
+        if (u < RU - 1 && v < RV - 1) {
+          const a = v * RU + u;
+          idx.push(a, a + 1, a + RU, a + 1, a + RU + 1, a + RU);
         }
       }
     }
-    this.geo.setAttribute("position", new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.geo.setAttribute("position", new THREE.BufferAttribute(this.renderPos, 3).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
     this.geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
     this.geo.setIndex(idx);
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide });
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide, envMapIntensity: 0.6 });
     this.mesh = new THREE.Mesh(this.geo, mat);
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
@@ -183,15 +194,26 @@ export class GennakerCloth {
     }
     this.wasVisible = true;
 
-    // Clew side: leeward, with a little hysteresis so it does not flip around dead downwind.
-    if (input.awa > 0.09) this.side = -1;
+    // Clew side follows the physics sail angle, with a little hysteresis dead downwind.
+    if (input.angle > 0.05) this.side = 1;
+    else if (input.angle < -0.05) this.side = -1;
+    else if (input.awa > 0.09) this.side = -1;
     else if (input.awa < -0.09) this.side = 1;
 
     const s = Math.max(0.04, size);
     const tack = this.tmpA.copy(g.hatch).lerp(g.bowspritEnd, size);
     const head = this.tmpB.copy(g.hatch).lerp(g.head, s);
     const block = new THREE.Vector3(g.sheetBlock.x * this.side, g.sheetBlock.y, g.sheetBlock.z);
-    const sheetLen = (3.0 + 5.0 * clamp(input.sheet, 0, 1)) * s + 0.2;
+    // The sheet holds the clew where the physics puts it: one foot length from the tack, swung
+    // out by the sail angle. So what you see always matches the force the sail makes.
+    // Past ~80° a real gennaker rotates round the bow instead of swinging its clew forward.
+    const ang = clamp(Math.abs(input.angle), 20 * DEG, 80 * DEG);
+    const clewTarget = new THREE.Vector3(
+      tack.x + this.side * Math.sin(ang) * g.foot * 0.92 * s,
+      tack.y + 0.9 * s,
+      tack.z + Math.cos(ang) * g.foot * 0.92 * s,
+    );
+    const sheetLen = block.distanceTo(clewTarget) + 0.1;
 
     // Air moves toward (-sin a, 0, cos a) in the boat frame.
     const wx = -Math.sin(input.awa);
@@ -199,8 +221,11 @@ export class GennakerCloth {
     // Not real pressure: tuned so the cloth fills in a light breeze and stays stable in a gale.
     const press = Math.min(140, 2.5 * input.aws * input.aws + 12);
     // Flapping: when the physics says the sail luffs, or the wind is too far forward for this sail.
-    const tooClose = 1 - smoothstep(40 * DEG, 70 * DEG, Math.abs(input.awa));
-    const flog = Math.max(input.state === "luffing" || input.state === "eased" ? 1 : 0.12, tooClose);
+    const tooClose = 1 - smoothstep(26 * DEG, 40 * DEG, Math.abs(input.awa));
+    const flog = Math.max(input.state === "luffing" ? 0.8 : input.state === "eased" ? 0.3 : 0, tooClose);
+    // A filled sail keeps a minimum pressure everywhere, even where the cloth runs along the wind
+    // (the luff). That stops the edges curling and the sail collapsing. A flogging sail gets none.
+    const floor = 0.5 * (1 - flog);
 
     this.accumulator = Math.min(this.accumulator + Math.min(input.dt, 0.05), SUBSTEP * 4);
     const p = this.pos;
@@ -208,6 +233,22 @@ export class GennakerCloth {
     while (this.accumulator >= SUBSTEP) {
       this.accumulator -= SUBSTEP;
       const h2 = SUBSTEP * SUBSTEP;
+      // Overall sail normal (tack-head x tack-clew), turned to face downwind.
+      const ho = ((NV - 1) * NU) * 3;
+      const co0 = (NU - 1) * 3;
+      const ax0 = p[ho] - p[0];
+      const ay0 = p[ho + 1] - p[1];
+      const az0 = p[ho + 2] - p[2];
+      const bx0 = p[co0] - p[0];
+      const by0 = p[co0 + 1] - p[1];
+      const bz0 = p[co0 + 2] - p[2];
+      let gx = ay0 * bz0 - az0 * by0;
+      let gz = ax0 * by0 - ay0 * bx0;
+      const gy = az0 * bx0 - ax0 * bz0;
+      if (gx * wx + gz * wz < 0) {
+        gx = -gx;
+        gz = -gz;
+      }
       for (let v = 0; v < NV; v++) {
         for (let u = 0; u < NU; u++) {
           const i = v * NU + u;
@@ -234,18 +275,23 @@ export class GennakerCloth {
           nx /= nl;
           ny /= nl;
           nz /= nl;
-          // Wind pressure pushes the cloth along its normal; flutter makes a flapping sail ripple.
+          // Turn the local normal to the same side as the whole sail, then push it downwind.
+          if (nx * gx + ny * gy + nz * gz < 0) {
+            nx = -nx;
+            ny = -ny;
+            nz = -nz;
+          }
           const dot = nx * wx + nz * wz;
           const fu = u / (NU - 1);
-          const ripple = Math.sin(input.time * 21 - fu * 8 + v * 0.9) * flog * 0.35 * (0.3 + fu);
-          const f = press * (dot + ripple * (1 - Math.abs(dot)));
+          const ripple = Math.sin(input.time * 19 - fu * 9 + v * 0.7) * flog * 0.4 * (0.3 + fu);
+          const f = press * (Math.max(dot, floor) * (1 - flog) + (dot + ripple) * flog);
           const ax = nx * f;
           const ay = ny * f - 9.81;
           const az = nz * f;
           const x = p[o];
           const y = p[o + 1];
           const z = p[o + 2];
-          const damp = 0.985;
+          const damp = 0.975;
           p[o] = x + (x - q[o]) * damp + ax * h2;
           p[o + 1] = y + (y - q[o + 1]) * damp + ay * h2;
           p[o + 2] = z + (z - q[o + 2]) * damp + az * h2;
@@ -289,6 +335,7 @@ export class GennakerCloth {
         for (let i = 1; i < NU * NV; i++) if (p[i * 3 + 1] < 0.9) p[i * 3 + 1] = 0.9;
       }
     }
+    this.smoothToRender();
     (this.geo.getAttribute("position") as THREE.BufferAttribute).needsUpdate = true;
     this.geo.computeVertexNormals();
     const lp = this.sheetLine.geometry.getAttribute("position") as THREE.BufferAttribute;
@@ -296,6 +343,47 @@ export class GennakerCloth {
     lp.setXYZ(0, p[co], p[co + 1], p[co + 2]);
     lp.setXYZ(1, block.x, block.y, block.z);
     lp.needsUpdate = true;
+  }
+
+  /** Fill the drawn mesh: simulated points, plus Catmull-Rom midpoints between them. */
+  private smoothToRender() {
+    const p = this.pos;
+    const t = this.rowTmp;
+    const r = this.renderPos;
+    // Midpoint of a Catmull-Rom curve through a, b, c, d (between b and c).
+    const mid = (a: number, b: number, c: number, d: number) => (-a + 9 * b + 9 * c - d) / 16;
+    for (let v = 0; v < NV; v++) {
+      for (let u = 0; u < RU; u++) {
+        const o = (v * RU + u) * 3;
+        const iu = u >> 1;
+        for (let k = 0; k < 3; k++) {
+          if ((u & 1) === 0) t[o + k] = p[(v * NU + iu) * 3 + k];
+          else {
+            const a = p[(v * NU + Math.max(0, iu - 1)) * 3 + k];
+            const b = p[(v * NU + iu) * 3 + k];
+            const c = p[(v * NU + iu + 1) * 3 + k];
+            const d = p[(v * NU + Math.min(NU - 1, iu + 2)) * 3 + k];
+            t[o + k] = mid(a, b, c, d);
+          }
+        }
+      }
+    }
+    for (let v = 0; v < RV; v++) {
+      const iv = v >> 1;
+      for (let u = 0; u < RU; u++) {
+        const o = (v * RU + u) * 3;
+        for (let k = 0; k < 3; k++) {
+          if ((v & 1) === 0) r[o + k] = t[(iv * RU + u) * 3 + k];
+          else {
+            const a = t[(Math.max(0, iv - 1) * RU + u) * 3 + k];
+            const b = t[(iv * RU + u) * 3 + k];
+            const c = t[((iv + 1) * RU + u) * 3 + k];
+            const d = t[(Math.min(NV - 1, iv + 2) * RU + u) * 3 + k];
+            r[o + k] = mid(a, b, c, d);
+          }
+        }
+      }
+    }
   }
 
   dispose() {
