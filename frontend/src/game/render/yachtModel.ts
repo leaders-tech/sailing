@@ -8,41 +8,54 @@ Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the
 
 import * as THREE from "three";
 import type { SailResult } from "../sim/boat";
+import { hullShape, sectionPoint, type HullShape } from "../sim/hull";
 import { clamp, DEG, smoothstep } from "../sim/math";
 import type { YachtSpec } from "../sim/yachts";
 
 const HULL_STATIONS = 48;
 const SECTION_POINTS = 12;
 
-interface HullShape {
-  halfBeam(s: number): number;
-  sheer(s: number): number;
-  bottom(s: number): number;
-  z(s: number): number;
+// Cockpit: a recessed well with side seats and low coamings, cut into the aft deck.
+// Station indices (out of HULL_STATIONS) and side fractions of the local half-beam.
+const COCKPIT_FIRST = 32;
+const COCKPIT_LAST = 44;
+const COAMING_OUT = 0.76;
+const COAMING_IN = 0.7;
+const SEAT_IN = 0.42;
+const COAMING_UP = 0.16;
+const SEAT_DOWN = 0.3;
+const FLOOR_DOWN = 0.58;
+
+type DeckLevel = "deck" | "coaming" | "seat" | "floor";
+
+/** Deck surface height at station s, side fraction u, for a given level. */
+function deckLevelY(shape: HullShape, s: number, u: number, level: DeckLevel): number {
+  const edge = shape.sheer(s) - 0.01;
+  if (level === "deck") return edge + 0.06 * (1 - u * u); // slight camber
+  if (level === "coaming") return edge + COAMING_UP;
+  if (level === "seat") return edge - SEAT_DOWN;
+  return edge - FLOOR_DOWN;
 }
 
-function hullShape(spec: YachtSpec): HullShape {
-  return {
-    halfBeam: (s) => {
-      const b = spec.beam / 2;
-      if (s < 0.58) return b * Math.pow(Math.sin((Math.PI / 2) * (s / 0.58)), 0.72);
-      const t = (s - 0.58) / 0.42;
-      return b * (1 - 0.2 * t * t);
-    },
-    sheer: (s) => spec.freeboard + 0.28 * Math.pow(1 - s, 2.2) - 0.04 * s,
-    bottom: (s) => -0.06 - 0.42 * Math.pow(Math.sin(Math.PI * (0.06 + 0.86 * s)), 0.8) + (s > 0.93 ? (s - 0.93) * 1.5 : 0),
-    z: (s) => -spec.loa / 2 + s * spec.loa,
-  };
-}
-
-function sectionPoint(shape: HullShape, s: number, t: number, side: number): THREE.Vector3 {
-  const b = shape.halfBeam(s);
-  const top = shape.sheer(s);
-  const bot = shape.bottom(s);
-  const x = b * (1 - Math.pow(t, 2.6)) * side;
-  const y = top + (bot - top) * Math.pow(t, 0.75);
-  return new THREE.Vector3(x, y, shape.z(s));
-}
+// Columns across the deck from the starboard edge (u = 1) to the centreline. Repeated u values
+// with different levels make vertical walls (coaming sides, seat fronts).
+const HALF_COLUMNS: [number, DeckLevel][] = [
+  [1, "deck"],
+  [0.9, "deck"],
+  [COAMING_OUT, "deck"],
+  [COAMING_OUT, "coaming"],
+  [COAMING_IN, "coaming"],
+  [COAMING_IN, "seat"],
+  [SEAT_IN, "seat"],
+  [SEAT_IN, "floor"],
+  [0, "floor"],
+];
+const DECK_COLUMNS: [number, DeckLevel][] = [
+  ...HALF_COLUMNS,
+  ...HALF_COLUMNS.slice(0, -1)
+    .reverse()
+    .map(([u, l]) => [-u, l] as [number, DeckLevel]),
+];
 
 function buildHull(spec: YachtSpec): THREE.BufferGeometry {
   const shape = hullShape(spec);
@@ -53,16 +66,24 @@ function buildHull(spec: YachtSpec): THREE.BufferGeometry {
   const white = new THREE.Color(0.95, 0.95, 0.93);
   const stripe = new THREE.Color(0.05, 0.13, 0.3);
   const antifoul = new THREE.Color(0.12, 0.14, 0.2);
+  const colourAt = (s: number, y: number) => {
+    if (y > 0.08 && y < 0.14) return stripe;
+    if (y < 0.06) return antifoul;
+    return y < shape.sheer(s) - 0.12 ? white : stripe;
+  };
+  const sectionXY = (s: number, j: number) => {
+    const side = j < SECTION_POINTS ? 1 : -1;
+    const t = j <= SECTION_POINTS ? j / SECTION_POINTS : (2 * SECTION_POINTS - j) / SECTION_POINTS;
+    const p = sectionPoint(shape, s, t);
+    return { x: p.x * side, y: p.y };
+  };
   for (let i = 0; i <= HULL_STATIONS; i++) {
     const s = i / HULL_STATIONS;
     for (let j = 0; j < cols; j++) {
-      const side = j < SECTION_POINTS ? 1 : -1;
-      const t = j < SECTION_POINTS ? j / SECTION_POINTS : (2 * SECTION_POINTS - j) / SECTION_POINTS;
-      const p = sectionPoint(shape, s, j === SECTION_POINTS ? 1 : t, side);
-      positions.push(p.x, p.y, p.z);
-      const c = p.y < 0.06 ? antifoul : p.y < 0.16 ? white : p.y < shape.sheer(s) - 0.12 ? white : stripe;
-      const c2 = p.y > 0.08 && p.y < 0.14 ? stripe : c;
-      colors.push(c2.r, c2.g, c2.b);
+      const p = sectionXY(s, j);
+      positions.push(p.x, p.y, shape.z(s));
+      const c = colourAt(s, p.y);
+      colors.push(c.r, c.g, c.b);
     }
   }
   for (let i = 0; i < HULL_STATIONS; i++) {
@@ -72,13 +93,27 @@ function buildHull(spec: YachtSpec): THREE.BufferGeometry {
       indices.push(a, b, a + 1, a + 1, b, b + 1);
     }
   }
-  // Transom.
-  const last = HULL_STATIONS * cols;
-  const centre = positions.length / 3;
+  // Transom: its own vertices (so its edge stays sharp), closed at the top by the deck camber line.
   const tz = shape.z(1);
+  const loop: { x: number; y: number }[] = [];
+  for (let j = 0; j < cols; j++) loop.push(sectionXY(1, j));
+  const b1 = shape.halfBeam(1) * 0.995;
+  for (let k = DECK_COLUMNS.length - 1; k >= 0; k--) {
+    const u = DECK_COLUMNS[k][0];
+    if (k > 0 && u === DECK_COLUMNS[k - 1][0]) continue;
+    loop.push({ x: u * b1, y: deckLevelY(shape, 1, u, "deck") });
+  }
+  const centre = positions.length / 3;
   positions.push(0, (shape.sheer(1) + shape.bottom(1)) / 2, tz);
   colors.push(white.r, white.g, white.b);
-  for (let j = 0; j < cols - 1; j++) indices.push(centre, last + j, last + j + 1);
+  for (const p of loop) {
+    positions.push(p.x, p.y, tz);
+    const c = colourAt(1, p.y);
+    colors.push(c.r, c.g, c.b);
+  }
+  for (let k = 0; k < loop.length; k++) {
+    indices.push(centre, centre + 1 + k, centre + 1 + ((k + 1) % loop.length));
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
@@ -87,25 +122,57 @@ function buildHull(spec: YachtSpec): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * The deck as one closed surface: cambered foredeck and side decks, and the cockpit cut into it
+ * with coamings, seats and a floor. Built from rows (stations) and columns (side fractions);
+ * repeated rows/columns form the vertical walls, so there are no gaps or overlapping boxes.
+ */
 function buildDeck(spec: YachtSpec): THREE.BufferGeometry {
   const shape = hullShape(spec);
-  const positions: number[] = [];
-  const indices: number[] = [];
+  const levelColour: Record<DeckLevel | "wall", THREE.Color> = {
+    deck: new THREE.Color(0xd9d4c7),
+    coaming: new THREE.Color(0xeeeeea),
+    seat: new THREE.Color(0x8a5a33),
+    floor: new THREE.Color(0x6f4a2c),
+    wall: new THREE.Color(0xe2ded4),
+  };
+  // Each row: station s and whether it is inside the cockpit.
+  const rows: { s: number; inside: boolean }[] = [];
   for (let i = 0; i <= HULL_STATIONS; i++) {
     const s = i / HULL_STATIONS;
-    const b = shape.halfBeam(s) * 0.995;
-    const y = shape.sheer(s) - 0.01;
-    // Slight camber: the centre of the deck is a little higher.
-    positions.push(b, y, shape.z(s), 0, y + 0.05 * (b / (spec.beam / 2)), shape.z(s), -b, y, shape.z(s));
+    if (i === COCKPIT_FIRST) rows.push({ s, inside: false }, { s, inside: true });
+    else if (i === COCKPIT_LAST) rows.push({ s, inside: true }, { s, inside: false });
+    else rows.push({ s, inside: i > COCKPIT_FIRST && i < COCKPIT_LAST });
   }
-  for (let i = 0; i < HULL_STATIONS; i++) {
-    const a = i * 3;
-    const b = a + 3;
-    indices.push(a, a + 1, b, a + 1, b + 1, b, a + 1, a + 2, b + 1, a + 2, b + 2, b + 1);
+  const grid = rows.map(({ s, inside }) => {
+    const b = shape.halfBeam(s) * 0.995;
+    return DECK_COLUMNS.map(([u, level]) => {
+      const lv: DeckLevel = inside ? level : "deck";
+      return { p: new THREE.Vector3(u * b, deckLevelY(shape, s, u, lv), shape.z(s)), level: lv };
+    });
+  });
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const tri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, col: THREE.Color) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    for (let k = 0; k < 3; k++) colors.push(col.r, col.g, col.b);
+  };
+  for (let r = 0; r < grid.length - 1; r++) {
+    const rowWall = rows[r].s === rows[r + 1].s;
+    for (let c = 0; c < DECK_COLUMNS.length - 1; c++) {
+      const a = grid[r][c];
+      const b = grid[r][c + 1];
+      const c2 = grid[r + 1][c];
+      const d = grid[r + 1][c + 1];
+      const colWall = DECK_COLUMNS[c][0] === DECK_COLUMNS[c + 1][0];
+      const col = rowWall || colWall ? levelColour.wall : levelColour[a.level === b.level ? a.level : "deck"];
+      tri(a.p, b.p, c2.p, col);
+      tri(b.p, d.p, c2.p, col);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setIndex(indices);
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -221,7 +288,7 @@ export class YachtModel {
     const mastZ = -spec.mastX;
 
     const hullMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.0, side: THREE.DoubleSide });
-    const deckMat = new THREE.MeshStandardMaterial({ color: 0xd9d4c7, roughness: 0.8 });
+    const deckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x20252b, roughness: 0.5 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.25, metalness: 0.9 });
     const teakMat = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.7 });
@@ -248,15 +315,17 @@ export class YachtModel {
     const cabinMat = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.45 });
     const nonSkidMat = new THREE.MeshStandardMaterial({ color: 0xb9b3a4, roughness: 0.95 });
     this.disposables.push(cabinMat, nonSkidMat);
-    const cabin = add(new THREE.BoxGeometry(spec.beam * 0.58, 0.42, cabinLen), cabinMat);
-    cabin.position.set(0, shape.sheer(0.5) + 0.2, cabinZ);
+    // Tall enough to sink into the cambered deck everywhere, so no gap shows at its base.
+    const cabin = add(new THREE.BoxGeometry(spec.beam * 0.58, 0.52, cabinLen), cabinMat);
+    cabin.position.set(0, shape.sheer(0.5) + 0.15, cabinZ);
     const cabinTop = add(new THREE.BoxGeometry(spec.beam * 0.52, 0.05, cabinLen * 0.96), nonSkidMat);
     for (const side of [-1, 1]) {
       const rail = add(new THREE.BoxGeometry(0.04, 0.05, cabinLen * 0.7), teakMat);
       rail.position.set(side * spec.beam * 0.2, shape.sheer(0.5) + 0.48, cabinZ);
       // Winches on the cockpit coamings.
+      const ws = (COCKPIT_FIRST + 2) / HULL_STATIONS;
       const winch = add(new THREE.CylinderGeometry(0.09, 0.11, 0.18, 14), metalMat);
-      winch.position.set(side * spec.beam * 0.36, spec.freeboard + 0.18, spec.loa * 0.17);
+      winch.position.set(side * shape.halfBeam(ws) * 0.995 * (COAMING_OUT + COAMING_IN) * 0.5, deckLevelY(shape, ws, 0.7, "coaming") + 0.09, shape.z(ws));
     }
     cabinTop.position.set(0, shape.sheer(0.5) + 0.43, cabinZ);
     for (const side of [-1, 1]) {
@@ -266,15 +335,6 @@ export class YachtModel {
     // Hatch and companionway.
     const hatch = add(new THREE.BoxGeometry(0.6, 0.05, 0.6), glassMat);
     hatch.position.set(0, shape.sheer(0.5) + 0.47, cabinZ - cabinLen * 0.25);
-
-    // Cockpit: a sunken well with teak seats.
-    const cockpitZ = spec.loa * 0.3;
-    const well = add(new THREE.BoxGeometry(spec.beam * 0.5, 0.04, spec.loa * 0.26), darkMat);
-    well.position.set(0, shape.sheer(0.8) - 0.005, cockpitZ);
-    for (const side of [-1, 1]) {
-      const seat = add(new THREE.BoxGeometry(0.34, 0.06, spec.loa * 0.26), teakMat);
-      seat.position.set(side * spec.beam * 0.32, shape.sheer(0.8) + 0.02, cockpitZ);
-    }
 
     // Keel with bulb.
     const keel = add(new THREE.BoxGeometry(0.12, spec.keelDepth, 0.95), darkMat);

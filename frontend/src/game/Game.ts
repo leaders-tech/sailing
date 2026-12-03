@@ -139,6 +139,8 @@ export class Game {
     this.resize();
     this.syncWindUniforms();
     this.renderer.setAnimationLoop(() => this.frame());
+    // Dev only: lets browser checks move the camera or read the boat from the console.
+    if (import.meta.env.DEV) (window as unknown as { __windward?: Game }).__windward = this;
   }
 
   // ---- Actions the HUD can call ----
