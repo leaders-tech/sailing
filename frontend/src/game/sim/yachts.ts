@@ -96,7 +96,7 @@ export const FIRST_25: YachtSpec = {
   keelDepth: 1.45,
   bowspritLength: 1.5,
   gennakerLuff: 9.2,
-  gennakerFoot: 4.6,
+  gennakerFoot: 5.0,
 };
 
 export const YACHTS: YachtSpec[] = [FIRST_25];

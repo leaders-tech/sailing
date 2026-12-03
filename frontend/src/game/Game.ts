@@ -38,10 +38,15 @@ export interface Telemetry {
   rudderDeg: number;
   mainSheet: number;
   jibSheet: number;
+  gennakerSheet: number;
   mainState: SailState;
   jibState: SailState;
+  gennakerState: SailState;
   mainAoaDeg: number;
   jibAoaDeg: number;
+  gennakerAoaDeg: number;
+  /** How much of each sail is set now (0..1) and where it is heading. */
+  sails: { main: number; jib: number; gennaker: number; mainTarget: number; jibTarget: number; gennakerTarget: number };
   autoTrim: boolean;
   autopilot: { engaged: boolean; targetDeg: number };
   motorOn: boolean;
@@ -73,7 +78,19 @@ export class Game {
   private course: Course;
   private spec = FIRST_25;
   private boat = createBoatState(START.x, START.z, 40 * DEG);
-  private controls: BoatControls = { rudder: 0, mainSheet: 0.35, jibSheet: 0.35, throttle: 0, motorOn: false };
+  private controls: BoatControls = {
+    rudder: 0,
+    mainSheet: 0.35,
+    jibSheet: 0.35,
+    throttle: 0,
+    motorOn: false,
+    mainHoist: 1,
+    jibHoist: 1,
+    gennakerHoist: 0,
+    gennakerSheet: 0.5,
+  };
+  /** Where each sail is going: 1 = fully set, 0 = down / furled / stowed. */
+  private sailTarget = { main: 1, jib: 1, gennaker: 0 };
   private forces: SailForces | null = null;
   private autoTrim = true;
   private autopilot = new Autopilot();
@@ -173,6 +190,23 @@ export class Game {
     this.rig.cycle();
   }
 
+  /** Main: full → reefed → down → full. */
+  cycleMain() {
+    const t = this.sailTarget;
+    t.main = t.main > 0.9 ? 0.6 : t.main > 0.1 ? 0 : 1;
+  }
+
+  /** Jib: out → half furled → furled → out. */
+  cycleJib() {
+    const t = this.sailTarget;
+    t.jib = t.jib > 0.9 ? 0.5 : t.jib > 0.1 ? 0 : 1;
+  }
+
+  /** Gennaker: set it from the bow hatch, or take it back in. */
+  toggleGennaker() {
+    this.sailTarget.gennaker = this.sailTarget.gennaker > 0.5 ? 0 : 1;
+  }
+
   toggleMotor() {
     this.controls.motorOn = !this.controls.motorOn;
     if (!this.controls.motorOn) this.controls.throttle = 0;
@@ -261,13 +295,20 @@ export class Game {
       c.rudder = approach(c.rudder, 0, 3 * dt);
     }
 
+    // Hoist, reef, and furl: 1 main, 2 jib, 3 gennaker.
+    if (inp.wasPressed("Digit1")) this.cycleMain();
+    if (inp.wasPressed("Digit2")) this.cycleJib();
+    if (inp.wasPressed("Digit3")) this.toggleGennaker();
+
     // Sheets. Touching a sheet turns auto-trim off for that moment.
     const sheetRate = 0.32 * fine;
     const trimMain = inp.isDown("KeyW") ? -1 : inp.isDown("KeyS") ? 1 : 0;
     const trimJib = inp.isDown("ArrowUp") ? -1 : inp.isDown("ArrowDown") ? 1 : 0;
-    if ((trimMain || trimJib) && this.autoTrim) this.autoTrim = false;
+    const trimGenn = shift ? 0 : inp.isDown("KeyR") ? -1 : inp.isDown("KeyF") ? 1 : 0;
+    if ((trimMain || trimJib || trimGenn) && this.autoTrim) this.autoTrim = false;
     c.mainSheet = clamp(c.mainSheet + trimMain * sheetRate * dt, 0, 1);
     c.jibSheet = clamp(c.jibSheet + trimJib * sheetRate * dt, 0, 1);
+    c.gennakerSheet = clamp((c.gennakerSheet ?? 0.5) + trimGenn * sheetRate * dt, 0, 1);
 
     if (c.motorOn) {
       if (inp.isDown("KeyE")) c.throttle = clamp(c.throttle + 0.6 * dt, -1, 1);
@@ -285,6 +326,17 @@ export class Game {
     const depower = clamp((Math.abs(this.boat.heel) - 22 * DEG) / (15 * DEG), 0, 1) * 0.35;
     this.controls.mainSheet = approach(this.controls.mainSheet, clamp(main + depower, 0, 1), 0.6 * dt);
     this.controls.jibSheet = approach(this.controls.jibSheet, jib, 0.6 * dt);
+    const genn = idealSheet(aw.awF, aw.awR, this.spec.gennaker);
+    this.controls.gennakerSheet = approach(this.controls.gennakerSheet ?? 0.5, clamp(genn + depower * 0.5, 0, 1), 0.6 * dt);
+  }
+
+  /** Sails go up and down at the speed a crew could manage. */
+  private moveSails(dt: number) {
+    const c = this.controls;
+    const t = this.sailTarget;
+    c.mainHoist = approach(c.mainHoist ?? 1, t.main, 0.22 * dt);
+    c.jibHoist = approach(c.jibHoist ?? 1, t.jib, 0.35 * dt);
+    c.gennakerHoist = approach(c.gennakerHoist ?? 0, t.gennaker, 0.2 * dt);
   }
 
   private frame() {
@@ -325,6 +377,7 @@ export class Game {
 
     this.windNow = this.wind.sample(b.x, b.z, this.time);
     this.applyAutoTrim(dt);
+    this.moveSails(dt);
 
     // Surfing: the slope of the water along the boat pushes it forward or back.
     const fx = Math.sin(b.heading);
@@ -369,8 +422,14 @@ export class Game {
       this.yacht.update({
         main: this.forces.main,
         jib: this.forces.jib,
+        gennaker: this.forces.gennaker,
         mainSheet: this.controls.mainSheet,
         jibSheet: this.controls.jibSheet,
+        gennakerSheet: this.controls.gennakerSheet ?? 0.5,
+        mainHoist: this.controls.mainHoist ?? 1,
+        jibHoist: this.controls.jibHoist ?? 1,
+        gennakerHoist: this.controls.gennakerHoist ?? 0,
+        apparentSpeed: this.forces.apparent.speed,
         rudder: this.controls.rudder,
         apparentAngle: this.forces.apparent.angle,
         time: t,
@@ -485,10 +544,21 @@ export class Game {
       rudderDeg: this.controls.rudder / DEG,
       mainSheet: this.controls.mainSheet,
       jibSheet: this.controls.jibSheet,
+      gennakerSheet: this.controls.gennakerSheet ?? 0.5,
       mainState,
       jibState,
+      gennakerState: f?.gennaker.state ?? "luffing",
       mainAoaDeg: (f?.main.aoa ?? 0) / DEG,
       jibAoaDeg: (f?.jib.aoa ?? 0) / DEG,
+      gennakerAoaDeg: (f?.gennaker.aoa ?? 0) / DEG,
+      sails: {
+        main: this.controls.mainHoist ?? 1,
+        jib: this.controls.jibHoist ?? 1,
+        gennaker: this.controls.gennakerHoist ?? 0,
+        mainTarget: this.sailTarget.main,
+        jibTarget: this.sailTarget.jib,
+        gennakerTarget: this.sailTarget.gennaker,
+      },
       autoTrim: this.autoTrim,
       autopilot: { engaged: this.autopilot.engaged, targetDeg: wrap360(this.autopilot.target / DEG) },
       motorOn: this.controls.motorOn,
@@ -515,7 +585,9 @@ export class Game {
     const speed = Math.hypot(b.u, b.v);
     if (this.controls.motorOn) return "Motor on: E / Q throttle, X to idle, M to stop the engine.";
     if (Math.abs(twa) < 32 * DEG && speed < 1.2) return "In irons: the bow points into the wind. Steer away with A / D until the sails fill.";
-    if (Math.abs(b.heel) > 32 * DEG) return "Heeling hard: ease the mainsheet (S) or steer a little toward the wind.";
+    if (Math.abs(b.heel) > 32 * DEG) return "Heeling hard: ease the mainsheet (S), reef the main (1), or furl the jib (2).";
+    const genn = this.controls.gennakerHoist ?? 0;
+    if (genn > 0.5 && Math.abs(twa) < 75 * DEG) return "The gennaker is flogging this close to the wind: bear away or take it down (3).";
     if (this.autopilot.engaged) return "Autopilot holds the course. , / . move it 1° (Shift: 10°). Steer or press K to take the helm.";
     if (this.autoTrim) return "Auto-trim is on. Steer with A / D. Press T to trim the sails yourself.";
     if (main === "luffing" || jib === "luffing")

@@ -48,17 +48,60 @@ const stateText: Record<string, string> = {
   stalled: "Stalled",
 };
 
-function SailBar({ name, sheet, state, aoa, keys }: { name: string; sheet: number; state: string; aoa: number; keys: string }) {
+/** Words for how much of a sail is set. */
+function hoistText(kind: "main" | "jib" | "gennaker", now: number, target: number) {
+  if (Math.abs(now - target) > 0.02) {
+    if (kind === "gennaker") return target > now ? "Setting…" : "Dousing…";
+    if (kind === "jib") return target > now ? "Unrolling…" : "Furling…";
+    return target > now ? "Hoisting…" : "Lowering…";
+  }
+  if (now < 0.02) return kind === "gennaker" ? "Stowed" : kind === "jib" ? "Furled" : "Down";
+  if (now < 0.98) return kind === "jib" ? "Part furled" : "Reefed";
+  return "";
+}
+
+function SailBar({
+  name,
+  sheet,
+  state,
+  aoa,
+  keys,
+  hoist,
+  hoistTarget,
+  kind,
+  hoistKey,
+  onHoist,
+}: {
+  name: string;
+  sheet: number;
+  state: string;
+  aoa: number;
+  keys: string;
+  hoist: number;
+  hoistTarget: number;
+  kind: "main" | "jib" | "gennaker";
+  hoistKey: string;
+  onHoist: () => void;
+}) {
+  const status = hoistText(kind, hoist, hoistTarget);
+  const down = hoist < 0.02 && hoistTarget < 0.02;
   return (
-    <div className="w-52">
-      <div className="mb-1 flex items-center justify-between text-xs">
-        <span className="font-semibold">{name}</span>
-        <span className="flex items-center gap-1.5">
-          <span className={`inline-block h-2 w-2 rounded-full ${stateColor[state]}`} />
-          {stateText[state]} <span className="text-white/50">{fmt(aoa, 0)}°</span>
-        </span>
+    <div className="w-60">
+      <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+        <button className="pointer-events-auto rounded-md bg-white/10 px-1.5 font-semibold hover:bg-white/20" onClick={onHoist} title={`Press ${hoistKey}`}>
+          {name} <span className="font-mono text-white/50">{hoistKey}</span>
+        </button>
+        {down ? (
+          <span className="text-white/50">{status}</span>
+        ) : (
+          <span className="flex items-center gap-1.5">
+            {status ? <span className="text-sky-200">{status}</span> : null}
+            <span className={`inline-block h-2 w-2 rounded-full ${stateColor[state]}`} />
+            {stateText[state]} <span className="text-white/50">{fmt(aoa, 0)}°</span>
+          </span>
+        )}
       </div>
-      <div className="relative h-2 overflow-hidden rounded-full bg-white/15">
+      <div className={`relative h-2 overflow-hidden rounded-full bg-white/15 ${down ? "opacity-30" : ""}`}>
         <div className="absolute inset-y-0 left-0 rounded-full bg-sky-300" style={{ width: `${(1 - sheet) * 100}%` }} />
       </div>
       <div className="mt-0.5 flex justify-between text-[10px] text-white/50">
@@ -188,8 +231,42 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
 
       {/* Bottom-left sails */}
       <div className={`${panel} absolute bottom-4 left-4 space-y-3`}>
-        <SailBar name="Mainsail" sheet={t.mainSheet} state={t.mainState} aoa={t.mainAoaDeg} keys="W / S" />
-        <SailBar name="Jib" sheet={t.jibSheet} state={t.jibState} aoa={t.jibAoaDeg} keys="↑ / ↓" />
+        <SailBar
+          name="Mainsail"
+          kind="main"
+          sheet={t.mainSheet}
+          state={t.mainState}
+          aoa={t.mainAoaDeg}
+          keys="W / S"
+          hoist={t.sails.main}
+          hoistTarget={t.sails.mainTarget}
+          hoistKey="1"
+          onHoist={() => onAction("main")}
+        />
+        <SailBar
+          name="Jib"
+          kind="jib"
+          sheet={t.jibSheet}
+          state={t.jibState}
+          aoa={t.jibAoaDeg}
+          keys="↑ / ↓"
+          hoist={t.sails.jib}
+          hoistTarget={t.sails.jibTarget}
+          hoistKey="2"
+          onHoist={() => onAction("jib")}
+        />
+        <SailBar
+          name="Gennaker"
+          kind="gennaker"
+          sheet={t.gennakerSheet}
+          state={t.gennakerState}
+          aoa={t.gennakerAoaDeg}
+          keys="R / F"
+          hoist={t.sails.gennaker}
+          hoistTarget={t.sails.gennakerTarget}
+          hoistKey="3"
+          onHoist={() => onAction("gennaker")}
+        />
         <div className="flex flex-wrap gap-2 text-xs">
           <button
             className={`pointer-events-auto rounded-full px-3 py-1 ${t.autoTrim ? "bg-emerald-500/80" : "bg-white/10 hover:bg-white/20"}`}
@@ -273,6 +350,10 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
     ["Shift + steer / trim", "Fine control"],
     ["W / S", "Mainsheet: trim in / ease out"],
     ["↑ / ↓", "Jib sheet: trim in / ease out"],
+    ["R / F", "Gennaker sheet: trim in / ease out"],
+    ["1", "Mainsail: full → reefed → lowered → full"],
+    ["2", "Jib: out → half furled → furled → out"],
+    ["3", "Gennaker: set from the bow / take down. Use it with the wind on the beam or behind"],
     ["T", "Auto-trim sails on / off"],
     ["K", "Autopilot: hold this heading / off (steering also turns it off)"],
     [",  /  .", "Autopilot course −1° / +1° (Shift: 10°)"],
