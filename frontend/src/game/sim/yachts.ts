@@ -24,11 +24,35 @@ export interface SailSpec {
   flogDrag?: number;
 }
 
+/** Ratings from 1 to 10 shown as bars in the boat shop. */
+export interface YachtStats {
+  speed: number;
+  upwind: number;
+  stability: number;
+  handling: number;
+}
+
 export interface YachtSpec {
   id: string;
   name: string;
-  /** One line for the yacht picker. */
+  /** One line for the boat shop card. */
   blurb: string;
+  /** Price in coins in the boat shop. 0 = free starter boat. Keep in sync with backend/game/boats.py. */
+  price: number;
+  stats: YachtStats;
+  /** 1 = monohull (default), 2 = catamaran. */
+  hulls?: 1 | 2;
+  /** Catamaran only: distance between the two hull centrelines, m. */
+  hullSpacing?: number;
+  /** Catamaran only: beam of one hull, m (`beam` is the whole boat). */
+  hullBeam?: number;
+  /**
+   * Light planing hulls and slim catamaran hulls do not hit a "hull speed" wall. Wave drag is
+   * softly capped at this fraction of the boat's weight. Leave out for normal displacement hulls.
+   */
+  waveDragCap?: number;
+  /** Heel, degrees, where auto-trim and bots start easing the main. Default 22. */
+  depowerHeelDeg?: number;
   /** Hull paint and the stripe at the deck edge, as 0xRRGGBB. */
   hullColor: number;
   stripeColor: number;
@@ -68,6 +92,8 @@ export const FIRST_25: YachtSpec = {
   id: "cruiser25",
   name: "Cruiser 25",
   blurb: "Steady all-round cruiser. Forgiving and stiff: the boat to learn on.",
+  price: 0,
+  stats: { speed: 4, upwind: 5, stability: 8, handling: 7 },
   hullColor: 0xeeeeea,
   stripeColor: 0x2a4f86,
   loa: 7.6,
@@ -114,6 +140,8 @@ export const SPORT_20: YachtSpec = {
   id: "sport20",
   name: "Sport 20",
   blurb: "Light, quick sportboat. Big gennaker, flies downwind, heels easily.",
+  price: 300,
+  stats: { speed: 6, upwind: 5, stability: 5, handling: 8 },
   hullColor: 0x2b2f36,
   stripeColor: 0xe0e0e0,
   hullDepth: 0.3,
@@ -158,7 +186,9 @@ export const SPORT_20: YachtSpec = {
 export const RACER_30: YachtSpec = {
   id: "racer30",
   name: "Racer 30",
-  blurb: "Powerful 30-foot racer. Fastest upwind, heavier to throw around.",
+  blurb: "Powerful 30-foot racer. Strong upwind, heavier to throw around.",
+  price: 700,
+  stats: { speed: 6, upwind: 7, stability: 7, handling: 5 },
   hullColor: 0x8a1f2a,
   stripeColor: 0xf1efe8,
   hullDepth: 0.5,
@@ -199,7 +229,166 @@ export const RACER_30: YachtSpec = {
   gennakerFoot: 6.4,
 };
 
-export const YACHTS: YachtSpec[] = [FIRST_25, SPORT_20, RACER_30];
+/** Planing skiff: very light, planes fast on a reach and downwind, but tender and needs a quick hand. */
+export const SKIFF_18: YachtSpec = {
+  id: "skiff18",
+  name: "Skiff 18",
+  blurb: "Featherweight planing skiff. Takes off on a reach, but tips easily.",
+  price: 500,
+  stats: { speed: 8, upwind: 5, stability: 3, handling: 9 },
+  hullColor: 0xf2c230,
+  stripeColor: 0x1b1f27,
+  hullDepth: 0.22,
+  waveDragCap: 0.07,
+  depowerHeelDeg: 16,
+  loa: 5.5,
+  lwl: 5.2,
+  beam: 2.1,
+  mass: 470,
+  gm: 1.25,
+  wettedArea: 5.5,
+  keelArea: 0.38,
+  rudderArea: 0.24,
+  rudderX: -2.5,
+  motorThrust: 350,
+  main: { area: 12, ceHeight: 3.6, ceX: -0.25, minAngle: 2, maxAngle: 85, stallAngle: 21, maxLift: 1.5 },
+  jib: { area: 5.5, ceHeight: 2.7, ceX: 1.4, minAngle: 9, maxAngle: 70, stallAngle: 19, maxLift: 1.35 },
+  gennaker: {
+    area: 26,
+    ceHeight: 3.7,
+    ceX: 2.4,
+    minAngle: 34,
+    maxAngle: 115,
+    stallAngle: 30,
+    maxLift: 1.7,
+    profileDrag: 0.09,
+    inducedDrag: 0.07,
+    flogDrag: 0.5,
+  },
+  freeboard: 0.5,
+  mastX: 0.55,
+  mastHeight: 7.6,
+  boomHeight: 0.95,
+  boomLength: 2.7,
+  jibFoot: 1.8,
+  forestayHeight: 6.2,
+  keelDepth: 1.25,
+  bowspritLength: 1.7,
+  gennakerLuff: 7.4,
+  gennakerFoot: 4.2,
+};
+
+/** Big grand-prix 40-footer: the fastest monohull upwind and in a breeze, slow to turn. */
+export const RACER_40: YachtSpec = {
+  id: "racer40",
+  name: "Racer 40",
+  blurb: "Grand-prix 40-footer. Fastest monohull upwind, takes a whole crew to turn.",
+  price: 1500,
+  stats: { speed: 8, upwind: 9, stability: 9, handling: 3 },
+  hullColor: 0x1d2b4f,
+  stripeColor: 0xd8b25a,
+  hullDepth: 0.55,
+  waveDragCap: 0.16,
+  loa: 12.2,
+  lwl: 11.6,
+  beam: 3.9,
+  mass: 6800,
+  gm: 1.55,
+  wettedArea: 30,
+  keelArea: 2.4,
+  rudderArea: 0.8,
+  rudderX: -5.4,
+  motorThrust: 3800,
+  main: { area: 56, ceHeight: 7.6, ceX: -0.5, minAngle: 2, maxAngle: 85, stallAngle: 21, maxLift: 1.55 },
+  jib: { area: 42, ceHeight: 5.8, ceX: 3.2, minAngle: 8, maxAngle: 70, stallAngle: 19, maxLift: 1.45 },
+  gennaker: {
+    area: 135,
+    ceHeight: 7.8,
+    ceX: 4.6,
+    minAngle: 34,
+    maxAngle: 115,
+    stallAngle: 30,
+    maxLift: 1.7,
+    profileDrag: 0.09,
+    inducedDrag: 0.07,
+    flogDrag: 0.5,
+  },
+  freeboard: 1.15,
+  mastX: 1.5,
+  mastHeight: 17.2,
+  boomHeight: 1.7,
+  boomLength: 5.6,
+  jibFoot: 4.6,
+  forestayHeight: 15.2,
+  keelDepth: 2.7,
+  bowspritLength: 2.2,
+  gennakerLuff: 16.5,
+  gennakerFoot: 8.6,
+};
+
+/**
+ * Sport catamaran: two slim hulls joined by beams and a trampoline, daggerboards instead of a keel.
+ * Very stiff (the crew sits far out on the windward hull), so it barely heels until the windward hull
+ * lifts out of the water. Fastest on a reach; tacks slower than a monohull.
+ */
+export const CAT_20: YachtSpec = {
+  id: "cat20",
+  name: "Cat 20",
+  blurb: "Sport catamaran. Two hulls, hardly heels, flies a hull and rockets on a reach.",
+  price: 1200,
+  stats: { speed: 10, upwind: 6, stability: 9, handling: 4 },
+  hulls: 2,
+  hullSpacing: 2.3,
+  hullBeam: 0.5,
+  waveDragCap: 0.045,
+  depowerHeelDeg: 6,
+  hullColor: 0xf4f4f0,
+  stripeColor: 0x0f8f8a,
+  hullDepth: 0.32,
+  loa: 6.1,
+  lwl: 5.9,
+  beam: 2.8,
+  mass: 420,
+  // Initial stiffness: each hull is far from the centre. rightingArm() caps it once a hull flies.
+  gm: 11,
+  wettedArea: 5.2,
+  keelArea: 0.36,
+  rudderArea: 0.3,
+  rudderX: -2.8,
+  motorThrust: 320,
+  main: { area: 16.5, ceHeight: 4.2, ceX: -0.2, minAngle: 1, maxAngle: 85, stallAngle: 22, maxLift: 1.55 },
+  jib: { area: 4.2, ceHeight: 2.8, ceX: 1.7, minAngle: 9, maxAngle: 70, stallAngle: 19, maxLift: 1.35 },
+  gennaker: {
+    area: 21,
+    ceHeight: 4.0,
+    ceX: 2.6,
+    minAngle: 30,
+    maxAngle: 115,
+    stallAngle: 30,
+    maxLift: 1.65,
+    profileDrag: 0.08,
+    inducedDrag: 0.07,
+    flogDrag: 0.5,
+  },
+  freeboard: 0.55,
+  mastX: 0.55,
+  mastHeight: 8.6,
+  boomHeight: 0.55,
+  boomLength: 2.6,
+  jibFoot: 1.6,
+  forestayHeight: 6.8,
+  keelDepth: 0.9,
+  bowspritLength: 1.2,
+  gennakerLuff: 7.8,
+  gennakerFoot: 4.0,
+};
+
+export const YACHTS: YachtSpec[] = [FIRST_25, SPORT_20, SKIFF_18, RACER_30, CAT_20, RACER_40];
+
+/** True for a two-hulled boat. */
+export function isCatamaran(spec: YachtSpec): boolean {
+  return spec.hulls === 2;
+}
 
 export function yachtById(id: string): YachtSpec {
   return YACHTS.find((y) => y.id === id) ?? FIRST_25;

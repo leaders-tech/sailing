@@ -9,7 +9,7 @@ falls with full gravity, and damping uses the speed relative to the moving water
 Edit this file to change how the boat floats. Copy its test file when adding another hull model.
 */
 
-import { hullBottomAt, hullShape } from "./hull";
+import { hullBottomAt, hullOffsets, hullShape } from "./hull";
 import type { YachtSpec } from "./yachts";
 
 const RHO = 1025;
@@ -26,11 +26,11 @@ export interface HullColumn {
   area: number;
 }
 
-/** Cut the hull into `stations` x (2 * `strips`) vertical columns. */
+/** Cut each hull into `stations` x (2 * `strips`) vertical columns (a catamaran has two hulls). */
 export function buildHullColumns(spec: YachtSpec, stations = 10, strips = 4): HullColumn[] {
   const shape = hullShape(spec);
   const cols: HullColumn[] = [];
-  for (let i = 0; i < stations; i++) {
+  for (const offset of hullOffsets(spec)) for (let i = 0; i < stations; i++) {
     const s = (i + 0.5) / stations;
     const b = shape.halfBeam(s);
     const dz = spec.loa / stations;
@@ -39,7 +39,7 @@ export function buildHullColumns(spec: YachtSpec, stations = 10, strips = 4): Hu
       const bottom = hullBottomAt(shape, s, u);
       const top = shape.sheer(s);
       for (const side of [-1, 1]) {
-        cols.push({ x: side * u * b, z: shape.z(s), bottom, top, area: (b / strips) * dz });
+        cols.push({ x: offset + side * u * b, z: shape.z(s), bottom, top, area: (b / strips) * dz });
       }
     }
   }

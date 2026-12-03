@@ -16,8 +16,8 @@ import { Spray } from "./render/spray";
 import { YachtModel } from "./render/yachtModel";
 import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
-import { hullShape, type HullShape } from "./sim/hull";
-import { apparentWind, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
+import { hullOffsets, hullShape, type HullShape } from "./sim/hull";
+import { apparentWind, createBoatState, depowerEase, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
 import { seaStateForWind, stormFactor, WaveSet } from "./sim/waves";
@@ -488,7 +488,7 @@ export class Game {
     const main = idealSheet(aw.awF, aw.awR, this.spec.main);
     const jib = idealSheet(aw.awF, aw.awR, this.spec.jib);
     // Ease the main a bit more when heeling too much, like a real crew would.
-    const depower = clamp((Math.abs(this.boat.heel) - 22 * DEG) / (15 * DEG), 0, 1) * 0.35;
+    const depower = depowerEase(this.spec, this.boat.heel);
     this.controls.mainSheet = approach(this.controls.mainSheet, clamp(main + depower, 0, 1), 0.6 * dt);
     this.controls.jibSheet = approach(this.controls.jibSheet, jib, 0.6 * dt);
     const genn = idealSheet(aw.awF, aw.awR, this.spec.gennaker);
@@ -669,21 +669,24 @@ export class Game {
           maxLife,
         });
       const fast = clamp(speed / 3, 0, 1.6);
-      // 1. A narrow turbulent strip straight behind the transom and rudder.
-      for (let i = 0; i < 2; i++) {
-        emitAt(along(1) - 0.1 - Math.random() * 0.3, rnd() * 0.35, 0, 1, 0.45 + speed * 0.04, 1.0 * s, 0.4);
-      }
-      for (const side of [-1, 1]) {
-        // 2. Thin lines along both sides: the water peeling off the hull at the stern quarters,
-        //    spreading out slowly so the two lines diverge behind the boat.
-        emitAt(along(0.97), side * shape.halfBeam(0.97) * 0.92, speed * 0.14, side, 0.36, 0.75 * s * fast, 0.9);
-        // Breaking bow wave at the shoulder: a short streak that is pushed outward (Kelvin arm).
-        emitAt(along(0.2), side * shape.halfBeam(0.2) * 0.95, speed * 0.3, side, 0.34, 0.45 * s * fast * fast, 0.7);
-        // Wash hugging the hull side between the shoulder and the quarter.
-        const st = 0.3 + Math.random() * 0.6;
-        emitAt(along(st), side * shape.halfBeam(st) * 0.9, 0.15, side, 0.3, 0.3 * s * fast, 0.35);
-        // 3. A little foam where the stem cuts the water.
-        emitAt(along(0.03), side * 0.12, speed * 0.2, side, 0.3, 0.4 * s * fast * fast, 0.3);
+      // A catamaran leaves two wakes, one from each hull.
+      for (const off of hullOffsets(this.spec)) {
+        // 1. A narrow turbulent strip straight behind the transom and rudder.
+        for (let i = 0; i < 2; i++) {
+          emitAt(along(1) - 0.1 - Math.random() * 0.3, off + rnd() * 0.35, 0, 1, 0.45 + speed * 0.04, 1.0 * s, 0.4);
+        }
+        for (const side of [-1, 1]) {
+          // 2. Thin lines along both sides: the water peeling off the hull at the stern quarters,
+          //    spreading out slowly so the two lines diverge behind the boat.
+          emitAt(along(0.97), off + side * shape.halfBeam(0.97) * 0.92, speed * 0.14, side, 0.36, 0.75 * s * fast, 0.9);
+          // Breaking bow wave at the shoulder: a short streak that is pushed outward (Kelvin arm).
+          emitAt(along(0.2), off + side * shape.halfBeam(0.2) * 0.95, speed * 0.3, side, 0.34, 0.45 * s * fast * fast, 0.7);
+          // Wash hugging the hull side between the shoulder and the quarter.
+          const st = 0.3 + Math.random() * 0.6;
+          emitAt(along(st), off + side * shape.halfBeam(st) * 0.9, 0.15, side, 0.3, 0.3 * s * fast, 0.35);
+          // 3. A little foam where the stem cuts the water.
+          emitAt(along(0.03), off + side * 0.12, speed * 0.2, side, 0.3, 0.4 * s * fast * fast, 0.3);
+        }
       }
     }
 

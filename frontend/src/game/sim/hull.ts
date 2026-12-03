@@ -1,6 +1,7 @@
 /*
 Hull shape of a yacht as plain math: half-beam, sheer (deck edge) height, keel-line depth and the
 U-shaped cross section. Both the 3D model (render/yachtModel.ts) and buoyancy (sim/buoyancy.ts) use it.
+A catamaran has two of these hulls side by side (see hullOffsets); its shape uses one hull's beam.
 Edit this file to change the hull lines. Do not copy it; add a new shape function for a new hull type.
 
 Local frame: x = starboard, y = up, z = aft (bow at -z), y = 0 is the design waterline.
@@ -16,10 +17,18 @@ export interface HullShape {
   z(s: number): number;
 }
 
+/** Sideways position of each hull's centreline, m: [0] for a monohull, [-d, d] for a catamaran. */
+export function hullOffsets(spec: YachtSpec): number[] {
+  if (spec.hulls !== 2) return [0];
+  const d = (spec.hullSpacing ?? spec.beam * 0.8) / 2;
+  return [-d, d];
+}
+
 export function hullShape(spec: YachtSpec): HullShape {
+  const beam = spec.hulls === 2 ? (spec.hullBeam ?? 0.5) : spec.beam;
   return {
     halfBeam: (s) => {
-      const b = spec.beam / 2;
+      const b = beam / 2;
       if (s < 0.58) return b * Math.pow(Math.sin((Math.PI / 2) * (s / 0.58)), 0.72);
       const t = (s - 0.58) / 0.42;
       return b * (1 - 0.2 * t * t);
