@@ -118,6 +118,22 @@ describe("yacht physics", () => {
     }
   });
 
+  it("tacks through the wind in a few seconds with the helm hard over", () => {
+    const s = createBoatState(0, 0, 42 * DEG);
+    s.u = 2.4;
+    const c: BoatControls = { rudder: -0.49, mainSheet: 0.2, jibSheet: 0.2, throttle: 0, motorOn: false };
+    let t = 0;
+    for (; t < 15 && s.heading > -35 * DEG; t += 1 / 120) {
+      const aw = apparentWind(s, 0, 12 * KNOT);
+      c.mainSheet = idealSheet(aw.awF, aw.awR, FIRST_25.main);
+      c.jibSheet = idealSheet(aw.awF, aw.awR, FIRST_25.jib);
+      stepBoat(FIRST_25, s, c, 0, 12 * KNOT, 1 / 120);
+    }
+    expect(s.heading).toBeLessThan(-35 * DEG); // came through onto the other tack
+    expect(t).toBeLessThan(9);
+    expect(s.u).toBeGreaterThan(0.8); // and still moving
+  });
+
   it("does not spin going astern with the rudder centred", () => {
     const s = createBoatState(0, 0, 0.3);
     const c: BoatControls = { rudder: 0, mainSheet: 1, jibSheet: 1, throttle: -1, motorOn: true, mainHoist: 0, jibHoist: 0 };
