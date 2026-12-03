@@ -145,10 +145,10 @@ export class BotSkipper {
       const runIn = Math.max(0, toLine) / 2.6 + 4;
       if (c.countdown <= runIn) {
         this.intent = "Starting";
-        return { x: slotPt.x + nx * 40, z: slotPt.z + nz * 40 };
+        return { x: slotPt.x + nx * 15, z: slotPt.z + nz * 15 };
       }
       this.intent = "Waiting behind the line";
-      return { x: slotPt.x - nx * 55, z: slotPt.z - nz * 55 };
+      return { x: slotPt.x - nx * 40, z: slotPt.z - nz * 40 };
     }
     if (c.phase === "finished") {
       this.intent = "Finished";
@@ -160,8 +160,15 @@ export class BotSkipper {
         return { x: slotPt.x - nx * 25, z: slotPt.z - nz * 25 };
       }
       if (c.nextIndex === 0 && c.started) {
+        // Must cross between the start buoys. A boat that slipped past the end of the line
+        // goes back behind it first.
+        const behind = (slotPt.x - b.x) * nx + (slotPt.z - b.z) * nz > 0;
+        if (!behind) {
+          this.intent = "Going back to start properly";
+          return { x: slotPt.x - nx * 20, z: slotPt.z - nz * 20 };
+        }
         this.intent = "Crossing the start line";
-        return { x: slotPt.x + nx * 40, z: slotPt.z + nz * 40 };
+        return { x: slotPt.x + nx * 15, z: slotPt.z + nz * 15 };
       }
       this.intent = "Heading for the finish";
       const f = linePoint(c.finishLine, 0.35 + this.slot * 0.3);

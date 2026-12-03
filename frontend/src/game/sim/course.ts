@@ -109,7 +109,7 @@ export class Course {
   private prevX = NaN;
   private prevZ = NaN;
   /** Waiting for the boat to cross the start line after the gun. */
-  private awaitStart = false;
+  awaitStart = false;
   /** Which side of the start line the first mark is on. */
   private courseSide: number;
 

@@ -94,7 +94,7 @@ export function SailingPage() {
                 <b className="text-sky-200">1 / 2 / 3</b> main, jib, gennaker up / down · <b className="text-sky-200">K</b> autopilot ·{" "}
                 <b className="text-sky-200">N</b> map
               </li>
-              <li>Cross the start line, round the orange marks (flag colour shows the side), and finish back through the line. Press G to race.</li>
+              <li>Cross the start line, round the orange marks (flag colour shows the side), and finish back through the line. Press G to race three bots.</li>
             </ul>
             <p className="mt-5 text-xs font-semibold uppercase tracking-wider text-sky-200/80">Choose your yacht</p>
             <div className="mt-2 grid gap-2 sm:grid-cols-3">

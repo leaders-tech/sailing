@@ -39,6 +39,24 @@ describe("race bot", () => {
     expect(course.overEarly).toBe(false);
   });
 
+  it("a bot past the end of the start line comes back and starts between the buoys", () => {
+    // The line runs from x = -60 to 60 at z = 0; the bot begins upwind of it, beyond the end.
+    const course = windwardLeewardCourse(0, 0, 0, 300);
+    const { rounded } = race(course, FIRST_25, 12, 0, -110, -30);
+    expect(course.finished).toBe(true);
+    expect(rounded).toEqual([0, 1, 2, 3]);
+  });
+
+  it("a fleet of three bots spread across the line all finish", () => {
+    for (let i = 0; i < 3; i++) {
+      const course = windwardLeewardCourse(0, 0, 0, 300);
+      course.startRace(30);
+      const bot = new BotSkipper("B" + i, FIRST_25, course, (i - 1) * 28 + 14, 25 + i * 6, (i % 2 === 0 ? 1 : -1) * 95 * DEG, BOT_SKILLS[i], 0.25 + 0.25 * i, i + 1);
+      for (let t = 0; t < 1300 && !course.finished; t += 1 / 30) bot.update(0, 12 * KNOT, 1 / 30, t);
+      expect(course.finished, "bot " + i).toBe(true);
+    }
+  });
+
   it("sails every yacht round a course in other winds, including starboard roundings", () => {
     for (const spec of [SPORT_20, RACER_30]) {
       const course = windwardLeewardCourse(0, 0, 70 * DEG, 350);
