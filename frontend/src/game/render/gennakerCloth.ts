@@ -11,6 +11,7 @@ Local boat frame: x = starboard, y = up, z = aft (the bow points to -z).
 import * as THREE from "three";
 import type { SailState } from "../sim/boat";
 import { clamp, DEG, smoothstep } from "../sim/math";
+import { makeTranslucent } from "./translucent";
 
 const NU = 15; // simulated columns: luff (u = 0) to leech (u = 1)
 const NV = 19; // simulated rows: foot (v = 0) to head (v = 1)
@@ -137,6 +138,7 @@ export class GennakerCloth {
     this.geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
     this.geo.setIndex(idx);
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide, envMapIntensity: 0.6 });
+    makeTranslucent(mat, 0.45);
     this.mesh = new THREE.Mesh(this.geo, mat);
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
