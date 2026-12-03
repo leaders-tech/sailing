@@ -4,7 +4,7 @@ forms. Playing as a guest needs no account; multiplayer and saved coins need one
 Edit this file to change the account forms. Copy a form here for another small start-screen form.
 */
 
-import { useActionState, useState } from "react";
+import { useState, type FormEvent } from "react";
 import { useAuth } from "../../app/auth";
 
 export function AccountPanel() {
@@ -12,17 +12,24 @@ export function AccountPanel() {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  // React 19 form action: returns the error text to show; `busy` is true while it runs.
-  const [error, submit, busy] = useActionState(async () => {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  // A plain submit handler (not useActionState): this form stays on screen after logging in and
+  // out again, and a still-open action from the first login would block the next submit.
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
     try {
       if (mode === "signup") await signup(username, password);
       else await login(username, password);
       setPassword("");
-      return "";
-    } catch (e) {
-      return e instanceof Error ? e.message : "Something went wrong.";
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
     }
-  }, "");
+  };
 
   if (loading) return <p className="text-sm text-white/60">Checking your account...</p>;
 
@@ -60,7 +67,7 @@ export function AccountPanel() {
           </button>
         ))}
       </div>
-      <form action={submit} className="mt-2 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+      <form onSubmit={(e) => void submit(e)} className="mt-2 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
         <input
           className={input}
           placeholder="Username"
