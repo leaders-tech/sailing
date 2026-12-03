@@ -1,11 +1,13 @@
 /*
 Ocean surface: a camera-centred radial mesh displaced by Gerstner waves in the vertex shader,
-with sky reflections, sun glitter, subsurface colour, whitecaps, wake foam, and distance haze.
+with chaotic ripple normals, sky reflections, sun glitter, subsurface colour, lingering whitecaps,
+wake foam, and distance haze.
 Edit this file to change how the water looks. Wave shapes come from sim/waves.ts.
 */
 
 import * as THREE from "three";
 import { WAVE_COUNT, type WaveSet } from "../sim/waves";
+import { createWaterDetail } from "./waterDetail";
 
 function buildRadialGrid(rings: number, segments: number, innerStep: number, radius: number): THREE.BufferGeometry {
   // Ring radii grow geometrically: dense near the camera, sparse at the horizon.
@@ -55,16 +57,16 @@ const vertexShader = /* glsl */ `
   uniform vec3 uCenter;
   varying vec3 vWorld;
   varying vec3 vNormal;
-  varying float vCrest;
+  varying vec4 vCrest; // crest sharpness now, and 0.7 s, 1.6 s, 3 s ago (whitecaps linger)
   varying float vHeight;
 
   void main() {
     vec3 p = position + vec3(uCenter.x, 0.0, uCenter.z);
     float dist = length(position.xz);
-    float spacing = max(0.35, dist * 0.022);
+    float spacing = max(0.3, dist * 0.02);
     vec3 disp = vec3(0.0);
     vec3 n = vec3(0.0, 1.0, 0.0);
-    float crest = 0.0;
+    vec4 crest = vec4(0.0);
     for (int i = 0; i < WAVES; i++) {
       vec4 a = uWaveA[i];
       vec4 b = uWaveB[i];
@@ -81,7 +83,10 @@ const vertexShader = /* glsl */ `
       n.x -= a.x * a.z * amp * c;
       n.z -= a.y * a.z * amp * c;
       n.y -= b.x * a.z * amp * s;
-      crest += b.x * a.z * amp * s;
+      // Only the longer waves make whitecaps; short ones crossing would give round blobs.
+      float steep = b.x * a.z * amp * smoothstep(4.0, 14.0, lambda);
+      // The same crest a moment ago: earlier time = larger phase.
+      crest += steep * sin(theta + b.y * vec4(0.0, 0.7, 1.6, 3.0));
     }
     vec3 world = p + disp;
     vWorld = world;
@@ -101,52 +106,44 @@ const fragmentShader = /* glsl */ `
   uniform sampler2D uFoam;
   uniform vec3 uFoamOrigin; // x, z = world centre, y = size
   uniform float uSeaState;
+  uniform float uCapSigma;
   uniform vec2 uWindDir;
   varying vec3 vWorld;
   varying vec3 vNormal;
-  varying float vCrest;
+  varying vec4 vCrest;
   varying float vHeight;
 
-  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-  float vnoise(vec2 p) {
-    vec2 i = floor(p); vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
-  }
-  float fbm(vec2 p) {
-    float v = 0.0; float a = 0.5;
-    for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
-    return v;
-  }
+  uniform sampler2D uDetail; // rg = ripple slope, b = soft noise, a = fine noise (all tiling)
 
-  // Small ripples that only change the normal: cheap detail close to the camera.
-  vec2 ripples(vec2 p, float dist) {
-    vec2 g = vec2(0.0);
-    float fadeNear = 1.0 - smoothstep(30.0, 260.0, dist);
-    if (fadeNear <= 0.0) return g;
-    for (int i = 0; i < 9; i++) {
-      float fi = float(i);
-      float ang = fi * 2.399 + 0.3;
-      vec2 d = normalize(uWindDir + 1.1 * vec2(cos(ang), sin(ang)));
-      float lambda = 1.9 * pow(0.77, fi) * (0.85 + 0.3 * fract(fi * 0.618));
-      float k = 6.2831853 / lambda;
-      float w = sqrt(9.81 * k);
-      float amp = lambda * 0.009 * (0.5 + 0.5 * uSeaState);
-      float th = k * dot(d, p) - w * uTime + fi * 4.1;
-      // Fade each ripple as it shrinks below a pixel.
-      float px = dist * 0.0015 + 0.002;
-      float aa = clamp(lambda / (px * 12.0) - 0.5, 0.0, 1.0);
-      g += d * k * amp * cos(th) * aa;
-    }
-    return g * fadeNear;
+  // One layer of small ripples from the detail texture: tile size T metres, turned by ang,
+  // drifting downwind. q is the position in (downwind, crosswind) metres. Returns a slope in q axes.
+  vec2 rippleLayer(vec2 q, float T, float ang, float speed, float strength) {
+    float c = cos(ang);
+    float s = sin(ang);
+    mat2 r = mat2(c, s, -s, c);
+    vec2 uv = (r * q + vec2(uTime * speed, 0.0)) / T;
+    vec2 g = texture2D(uDetail, uv).rg * 2.0 - 1.0;
+    return transpose(r) * g * strength;
   }
 
   void main() {
     vec3 toCam = cameraPosition - vWorld;
     float dist = length(toCam);
     vec3 V = toCam / dist;
-    vec2 rg = ripples(vWorld.xz, dist);
-    vec3 N = normalize(vNormal + vec3(-rg.x, 0.0, -rg.y));
+    vec2 windAxis = uWindDir;
+    vec2 crossAxis = vec2(-uWindDir.y, uWindDir.x);
+    vec2 q = vec2(dot(vWorld.xz, windAxis), dot(vWorld.xz, crossAxis));
+    // Several ripple layers at unrelated sizes, angles and speeds, so the tiling never lines up.
+    // Mipmaps fade them smoothly with distance, so nothing shimmers.
+    float windy = 0.4 + 0.6 * uSeaState;
+    vec2 sq = rippleLayer(q, 23.0, 0.31, 1.3, 0.16);
+    sq += rippleLayer(q, 7.3, -0.47, 0.9, 0.14);
+    sq += rippleLayer(q, 5.1, 0.83, 0.55, 0.1);
+    sq += rippleLayer(q, 1.9, 0.13, 0.45, 0.1);
+    sq += rippleLayer(q, 1.27, -1.07, 0.3, 0.07);
+    sq *= windy;
+    vec2 slope = sq.x * windAxis + sq.y * crossAxis;
+    vec3 N = normalize(vNormal + vec3(-slope.x, 0.0, -slope.y));
     if (dot(N, V) < 0.0) N = normalize(N + V * (0.01 - dot(N, V)));
 
     float nv = max(dot(N, V), 0.0);
@@ -161,7 +158,9 @@ const fragmentShader = /* glsl */ `
     float crestLight = clamp(vHeight * 0.45 + 0.35, 0.0, 1.0);
     float backLit = pow(max(dot(V, -uSunDir * vec3(1.0, 0.0, 1.0) + vec3(0.0, 0.25, 0.0)), 0.0), 3.0);
     float sunUp = clamp(uSunDir.y * 2.0, 0.0, 1.0);
-    vec3 body = deep + scatter * (0.18 + 0.55 * crestLight * (0.4 + backLit)) * sunUp;
+    // Large slow patches of slightly different colour break up the uniform look.
+    float patchCol = texture2D(uDetail, vWorld.xz / 211.0 + uWindDir * uTime * 0.0004).b;
+    vec3 body = deep * (0.8 + 0.4 * patchCol) + scatter * (0.18 + 0.55 * crestLight * (0.4 + backLit)) * sunUp;
     body *= 0.6 + 0.4 * max(dot(N, uSunDir), 0.0);
 
     vec3 col = mix(body, sky, fresnel);
@@ -170,22 +169,39 @@ const fragmentShader = /* glsl */ `
     float sd = max(dot(R, uSunDir), 0.0);
     col += uSunColor * (pow(sd, 900.0) * 14.0 + pow(sd, 90.0) * 0.35) * sunUp;
 
-    // Foam: whitecaps on steep crests (more in strong wind) and the boat's wake.
+    // Foam texture: bubbly clumps, fine bubbles, and streaks along the wind.
+    float clumps = texture2D(uDetail, vWorld.xz / 9.3 + vec2(uTime * 0.004, 0.0)).b;
+    float bubbles = texture2D(uDetail, vWorld.xz / 2.7 - vec2(0.0, uTime * 0.01)).a;
+    float streaks = texture2D(uDetail, vec2(q.x / 31.0 - uTime * 0.01, q.y / 4.1)).b;
+    float foamTex = clumps * 0.75 + bubbles * 0.55 + streaks * 0.35 - 0.3;
+
+    // Whitecaps: crests that get sharp enough break, in patches, more in stronger wind,
+    // and the foam they leave fades behind the crest over a few seconds.
+    // uCapSigma is one standard deviation of the summed crest sharpness (computed on the CPU).
+    float sigma = uCapSigma;
+    float capThreshold = sigma * mix(2.6, 1.4, clamp(uSeaState - 0.8, 0.0, 1.0));
+    float windOn = smoothstep(0.7, 1.1, uSeaState);
+    float breakPatch = smoothstep(0.4, 0.7, texture2D(uDetail, (q - vec2(uTime * 2.0, 0.0)) / 97.0).b);
+    vec4 brk = smoothstep(vec4(capThreshold), vec4(capThreshold + sigma * 0.7), vCrest);
+    float capNow = max(max(brk.x, brk.y * 0.75), max(brk.z * 0.45, brk.w * 0.22));
+    float caps = capNow * breakPatch * windOn;
+    float capFoam = smoothstep(0.25, 0.7, caps * (0.35 + foamTex));
+    float capThin = smoothstep(0.05, 0.4, caps) * 0.25;
+
+    // Wake foam from the boat (FoamField texture), broken up by the foam texture.
     vec2 fuv = (vWorld.xz - uFoamOrigin.xz) / uFoamOrigin.y + 0.5;
     float wake = 0.0;
     if (fuv.x > 0.0 && fuv.x < 1.0 && fuv.y > 0.0 && fuv.y < 1.0) {
       float edge = smoothstep(0.0, 0.08, min(min(fuv.x, 1.0 - fuv.x), min(fuv.y, 1.0 - fuv.y)));
       wake = texture2D(uFoam, fuv).r * edge;
     }
-    float capThreshold = mix(0.92, 0.55, clamp(uSeaState - 0.6, 0.0, 1.0));
-    float caps = smoothstep(capThreshold, capThreshold + 0.18, vCrest) * smoothstep(0.7, 1.3, uSeaState);
-    float detail = fbm(vWorld.xz * 1.4 + vec2(uTime * 0.05, 0.0));
-    float detail2 = fbm(vWorld.xz * 4.3 - vec2(0.0, uTime * 0.08));
-    float wakeFoam = smoothstep(0.25, 0.85, wake * (0.3 + 1.2 * detail) - detail2 * 0.35);
-    float capFoam = smoothstep(0.35, 0.75, caps * (0.4 + detail));
-    float foam = clamp(max(wakeFoam, capFoam), 0.0, 1.0);
-    // Thin bubbly water under the foam turns turquoise.
-    col = mix(col, col + vec3(0.02, 0.09, 0.09) * sunUp, clamp(wake * 1.5, 0.0, 1.0) * (1.0 - fresnel));
+    float wakeFoam = smoothstep(0.22, 0.75, wake * (0.3 + 1.3 * foamTex) - bubbles * 0.2);
+
+    // Bubbly water under foam turns light turquoise.
+    float under = clamp(wake * 1.4 + caps * 0.6, 0.0, 1.0) * (1.0 - fresnel * 0.7);
+    col = mix(col, col * 0.7 + vec3(0.03, 0.17, 0.17) * (0.4 + 0.6 * sunUp), under * 0.75);
+
+    float foam = clamp(max(wakeFoam, max(capFoam, capThin * foamTex)), 0.0, 1.0);
     vec3 foamCol = vec3(0.92, 0.96, 0.98) * (0.55 + 0.45 * max(dot(N, uSunDir), 0.0)) * (0.35 + 0.65 * sunUp) * 1.6 + sky * 0.15;
     col = mix(col, foamCol, foam * 0.92);
 
@@ -205,9 +221,11 @@ export class Ocean {
   material: THREE.ShaderMaterial;
   private waveA = new Float32Array(WAVE_COUNT * 4);
   private waveB = new Float32Array(WAVE_COUNT * 4);
+  private detail: THREE.Texture;
 
-  constructor(waves: WaveSet, env: THREE.Texture, foam: THREE.Texture) {
-    const geometry = buildRadialGrid(170, 360, 0.3, 9000);
+  constructor(waves: WaveSet, env: THREE.Texture, foam: THREE.Texture, maxAnisotropy = 1) {
+    this.detail = createWaterDetail(maxAnisotropy).texture;
+    const geometry = buildRadialGrid(230, 512, 0.25, 9000);
     this.material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
@@ -223,7 +241,9 @@ export class Ocean {
         uFoam: { value: foam },
         uFoamOrigin: { value: new THREE.Vector3(0, 300, 0) },
         uSeaState: { value: 1 },
+        uCapSigma: { value: 0.1 },
         uWindDir: { value: new THREE.Vector2(0, 1) },
+        uDetail: { value: this.detail },
       },
     });
     this.mesh = new THREE.Mesh(geometry, this.material);
@@ -234,11 +254,26 @@ export class Ocean {
   setWaves(waves: WaveSet) {
     waves.toUniforms(this.waveA, this.waveB);
     this.material.uniforms.uSeaState.value = waves.seaState;
+    // Same weighting as the vertex shader's whitecap crest sum (long waves only).
+    let variance = 0;
+    for (const w of waves.waves) {
+      const lambda = (2 * Math.PI) / w.k;
+      const t = Math.min(1, Math.max(0, (lambda - 4) / 10));
+      const steep = w.q * w.k * w.amp * t * t * (3 - 2 * t);
+      variance += (steep * steep) / 2;
+    }
+    this.material.uniforms.uCapSigma.value = Math.sqrt(variance);
   }
 
   update(time: number, camera: THREE.Camera) {
     const u = this.material.uniforms;
     u.uTime.value = time;
     u.uCenter.value.set(camera.position.x, 0, camera.position.z);
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.material.dispose();
+    this.detail.dispose();
   }
 }

@@ -6,8 +6,13 @@ the same formula, so change both together.
 
 import { DEG } from "./math";
 
-export const WAVE_COUNT = 8;
+export const WAVE_COUNT = 16;
 const GRAVITY = 9.81;
+/** Longest and shortest wavelength in the set, m. Shorter ripples are drawn only in the shader. */
+const LONGEST = 74;
+const SHORTEST = 2.6;
+/** Root-mean-square wave amplitude at sea state 1, m (sets how tall the sea looks). */
+const RMS_AMP = 0.57;
 
 export interface Wave {
   dirX: number;
@@ -19,37 +24,48 @@ export interface Wave {
   phase: number;
 }
 
-const WAVELENGTHS = [62, 38, 24, 15.5, 10, 6.8, 4.4, 2.9];
-const AMP_RATIO = [0.0072, 0.0074, 0.0072, 0.0068, 0.0065, 0.006, 0.0055, 0.005];
-const ANGLE_OFFSETS = [0, -24, 31, -12, 48, -41, 17, 63];
+/** Small seeded random generator, so the sea looks the same on every load and in tests. */
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export class WaveSet {
   waves: Wave[] = [];
   /** Multiplier for wave height. About 1 at 12 knots of wind. */
   seaState = 1;
 
-  constructor(windFromDir: number, seaState = 1) {
+  constructor(windFromDir: number, seaState = 1, seed = 7) {
     this.seaState = seaState;
-    this.build(windFromDir);
+    this.build(windFromDir, seed);
   }
 
-  build(windFromDir: number) {
-    // Waves travel downwind: toward windFromDir + PI.
+  build(windFromDir: number, seed = 7) {
+    // Waves travel downwind: toward windFromDir + PI. Wavelengths, directions, and phases are
+    // spread at random around that, so the sea does not repeat. Short waves spread wider.
+    const rand = mulberry32(seed);
     const travel = windFromDir + Math.PI;
-    this.waves = WAVELENGTHS.map((lambda, i) => {
-      const angle = travel + ANGLE_OFFSETS[i] * DEG;
+    const raw: Wave[] = [];
+    let energy = 0;
+    for (let i = 0; i < WAVE_COUNT; i++) {
+      const f = i / (WAVE_COUNT - 1);
+      const lambda = LONGEST * Math.pow(SHORTEST / LONGEST, f) * (0.88 + 0.24 * rand());
+      const spread = (16 + 58 * f) * DEG;
+      const angle = travel + (rand() * 2 - 1) * spread;
       const k = (2 * Math.PI) / lambda;
-      const amp = lambda * AMP_RATIO[i] * this.seaState;
-      return {
-        dirX: Math.sin(angle),
-        dirZ: -Math.cos(angle),
-        k,
-        amp,
-        q: 0,
-        omega: Math.sqrt(GRAVITY * k),
-        phase: i * 1.7,
-      };
-    });
+      const amp = lambda * (0.0075 - 0.0025 * f) * (0.75 + 0.5 * rand());
+      energy += amp * amp;
+      raw.push({ dirX: Math.sin(angle), dirZ: -Math.cos(angle), k, amp, q: 0, omega: Math.sqrt(GRAVITY * k), phase: rand() * Math.PI * 2 });
+    }
+    const scale = (RMS_AMP * this.seaState) / Math.sqrt(energy);
+    for (const w of raw) w.amp *= scale;
+    this.waves = raw;
     this.updateSteepness();
   }
 
