@@ -77,8 +77,9 @@ export class WaveSet {
   }
 
   private updateSteepness() {
-    // Choppier crests in stronger wind, but never loops (sum of q*k*amp stays below 1).
-    const total = Math.min(0.85, 0.45 + this.seaState * 0.2);
+    // Choppier crests in stronger wind (sharp, steep crests in a storm), but never loops
+    // (sum of q*k*amp stays below 1).
+    const total = Math.min(0.92, 0.45 + this.seaState * 0.2);
     for (const w of this.waves) w.q = total / (w.k * w.amp * WAVE_COUNT);
   }
 
@@ -122,7 +123,21 @@ export class WaveSet {
   }
 }
 
-/** Sea state that roughly matches a wind speed in m/s. */
+/** Highest sea state: a full storm (significant wave height about 8 m). */
+export const MAX_SEA_STATE = 5;
+
+/**
+ * Sea state that roughly matches a wind speed in m/s. It grows quickly up to a fresh breeze, then
+ * more slowly in a gale and a storm (the sea needs a long time and distance to build).
+ */
 export function seaStateForWind(windSpeed: number): number {
-  return Math.min(2.2, Math.max(0.25, windSpeed / 6.2));
+  const fresh = Math.max(0.25, windSpeed / 6.2);
+  if (windSpeed <= 12) return fresh;
+  return Math.min(MAX_SEA_STATE, 12 / 6.2 + (windSpeed - 12) * 0.16);
+}
+
+/** 0 in normal weather, rising to 1 in a full storm: used for breaking crests and spindrift. */
+export function stormFactor(seaState: number): number {
+  const t = Math.min(1, Math.max(0, (seaState - 2.2) / 2.3));
+  return t * t * (3 - 2 * t);
 }

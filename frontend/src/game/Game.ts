@@ -19,7 +19,7 @@ import { hullShape, type HullShape } from "./sim/hull";
 import { apparentWind, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
-import { seaStateForWind, WaveSet } from "./sim/waves";
+import { seaStateForWind, stormFactor, WaveSet } from "./sim/waves";
 import { WindField } from "./sim/wind";
 import { FIRST_25 } from "./sim/yachts";
 
@@ -79,6 +79,8 @@ export interface Telemetry {
 
 const PHYSICS_DT = 1 / 120;
 const TRACK_MAX = 6000;
+/** Strongest wind the player can set: a violent storm. */
+const MAX_WIND_KN = 60;
 
 /** Everything the map needs to draw, read straight from the game each map frame. */
 export interface MapData {
@@ -257,7 +259,7 @@ export class Game {
   /** Rotate the wind by `deltaDeg` and/or change its speed by `deltaKn`. */
   changeWind(deltaDeg: number, deltaKn: number) {
     this.wind.baseDir = wrapPi(this.wind.baseDir + deltaDeg * DEG);
-    this.wind.baseSpeed = clamp(this.wind.baseSpeed + deltaKn * KNOT, 2 * KNOT, 30 * KNOT);
+    this.wind.baseSpeed = clamp(this.wind.baseSpeed + deltaKn * KNOT, 2 * KNOT, MAX_WIND_KN * KNOT);
     this.targetSeaState = seaStateForWind(this.wind.baseSpeed);
     this.syncWindUniforms();
   }
@@ -380,8 +382,9 @@ export class Game {
     if (inp.wasPressed("KeyM")) this.toggleMotor();
     if (inp.wasPressed("BracketLeft")) this.changeWind(-10, 0);
     if (inp.wasPressed("BracketRight")) this.changeWind(10, 0);
-    if (inp.wasPressed("Minus")) this.changeWind(0, -2);
-    if (inp.wasPressed("Equal")) this.changeWind(0, 2);
+    const big = inp.isDown("ShiftLeft", "ShiftRight") ? 5 : 1;
+    if (inp.wasPressed("Minus")) this.changeWind(0, -2 * big);
+    if (inp.wasPressed("Equal")) this.changeWind(0, 2 * big);
     if (inp.wasPressed("KeyR") && inp.isDown("ShiftLeft", "ShiftRight")) this.resetCourse();
     if (inp.wasPressed("KeyG")) {
       if (this.course.phase === "countdown" || (this.course.raceMode && this.course.phase === "racing")) this.stopRace();
@@ -487,7 +490,7 @@ export class Game {
 
     // Sea state follows the wind slowly.
     if (Math.abs(this.waves.seaState - this.targetSeaState) > 0.01) {
-      this.waves.setSeaState(approach(this.waves.seaState, this.targetSeaState, dt * 0.05));
+      this.waves.setSeaState(approach(this.waves.seaState, this.targetSeaState, dt * 0.07));
       this.ocean.setWaves(this.waves);
     }
 
@@ -627,6 +630,37 @@ export class Game {
       }
     }
 
+    // Storm: the wind rips spray (spindrift) off the tops of the breaking crests around the boat.
+    const storm = stormFactor(this.waves.seaState);
+    if (storm > 0.01) {
+      const crestLevel = 0.35 * this.waves.seaState;
+      const wx = -Math.sin(this.windNow.fromDir) * this.windNow.speed;
+      const wz = Math.cos(this.windNow.fromDir) * this.windNow.speed;
+      let tries = storm * 140 * dt;
+      while (tries > 0) {
+        if (tries < 1 && Math.random() > tries) break;
+        tries -= 1;
+        const r = 8 + Math.random() * 55;
+        const a = Math.random() * Math.PI * 2;
+        const x = b.x + Math.cos(a) * r;
+        const z = b.z + Math.sin(a) * r;
+        const h = this.waterHeight(x, z);
+        if (h < crestLevel) continue;
+        for (let k = 0; k < 4; k++) {
+          this.spray.emit(
+            x + rnd() * 1.5,
+            h + 0.1,
+            z + rnd() * 1.5,
+            wx * (0.35 + Math.random() * 0.25),
+            0.8 + Math.random() * 1.8,
+            wz * (0.35 + Math.random() * 0.25),
+            1.0 + Math.random() * 0.8,
+            0.25 + Math.random() * 0.35,
+          );
+        }
+      }
+    }
+
     // Spray from the bow: steady when fast, a burst when the bow slams into a wave.
     const g = this.yacht.group;
     const bowLocal = this.tmpV.set(0, 0, -this.spec.loa / 2 + 0.3);
@@ -730,6 +764,9 @@ export class Game {
     const speed = Math.hypot(b.u, b.v);
     if (this.controls.motorOn) return "Motor on: E / Q throttle, X to idle, M to stop the engine.";
     if (Math.abs(twa) < 32 * DEG && speed < 1.2) return "In irons: the bow points into the wind. Steer away with A / D until the sails fill.";
+    const windKn = this.windNow.speed / KNOT;
+    if (windKn > 30 && (this.controls.mainHoist ?? 1) > 0.7 && !this.controls.motorOn)
+      return "Gale! Too much sail: reef the main (1) and furl the jib (2), or the boat will broach.";
     if (Math.abs(b.heel) > 32 * DEG) return "Heeling hard: ease the mainsheet (S), reef the main (1), or furl the jib (2).";
     const genn = this.controls.gennakerHoist ?? 0;
     if (genn > 0.5 && Math.abs(twa) < 75 * DEG) return "The gennaker is flogging this close to the wind: bear away or take it down (3).";

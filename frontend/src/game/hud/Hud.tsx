@@ -16,6 +16,15 @@ function formatTime(seconds: number) {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
+/** Beaufort wind force and its name. */
+function beaufort(kn: number) {
+  const limits = [1, 4, 7, 11, 17, 22, 28, 34, 41, 48, 56, 64];
+  const names = ["Calm", "Light air", "Light breeze", "Gentle breeze", "Moderate breeze", "Fresh breeze", "Strong breeze", "Near gale", "Gale", "Strong gale", "Storm", "Violent storm", "Hurricane"];
+  let f = 0;
+  while (f < limits.length && kn >= limits[f]) f++;
+  return `Force ${f}: ${names[f]}`;
+}
+
 function side(deg: number) {
   return deg >= 0 ? "S" : "P";
 }
@@ -278,6 +287,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
         <div className="col-span-3 mt-1 text-xs text-sky-100/80">
           {pointOfSail}, {tack}
         </div>
+        <div className={`col-span-3 text-xs ${t.twsKn >= 28 ? "font-semibold text-rose-300" : "text-sky-100/60"}`}>{beaufort(t.twsKn)}</div>
       </div>
 
       {/* Top-right course */}
@@ -424,7 +434,7 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
     ["C", "Camera: chase / orbit / helm (first person)"],
     ["Mouse drag · wheel", "Look around · zoom"],
     ["[  /  ]", "Rotate the wind 10°"],
-    ["-  /  =", "Wind speed −2 / +2 knots"],
+    ["-  /  =", "Wind speed −2 / +2 knots (Shift: 10 knots, up to a 60 knot storm)"],
     ["Shift + R", "Lay a new windward-leeward course from where you are"],
     ["G", "Start a race (30 s countdown) / stop racing"],
     ["N  or  Tab", "Map: see your track, wind and marks; place your own marks"],
