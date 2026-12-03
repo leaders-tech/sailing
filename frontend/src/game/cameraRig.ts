@@ -35,10 +35,10 @@ export class CameraRig {
       this.camera.updateProjectionMatrix();
       return;
     }
-    // Chase and orbit: drag moves the camera the opposite way to the mouse on both axes
-    // (drag right = view swings left around the boat, drag up = camera rises).
+    // Chase and orbit: horizontal drag is inverted (drag right = view swings left around the boat),
+    // vertical drag is not (drag down = camera rises and looks down on the boat).
     this.yaw += dragX * 0.005;
-    this.pitch = clamp(this.pitch - dragY * 0.004, -0.05, 1.45);
+    this.pitch = clamp(this.pitch + dragY * 0.004, -0.05, 1.45);
     this.distance = clamp(this.distance * Math.exp(wheel * 0.0012), 6, 140);
     if (this.camera.fov !== 55) {
       this.camera.fov = 55;
