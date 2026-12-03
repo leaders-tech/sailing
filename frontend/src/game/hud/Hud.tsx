@@ -113,6 +113,8 @@ function SailBar({
   );
 }
 
+const roundingColor: Record<string, string> = { port: "#f87171", starboard: "#4ade80", line: "#facc15" };
+
 /** Compass rose that rotates so the bow is always up. Shows true wind, apparent wind, and the next mark. */
 function WindCompass({ t }: { t: Telemetry }) {
   const rot = -t.headingDeg;
@@ -165,13 +167,86 @@ function WindCompass({ t }: { t: Telemetry }) {
           <line x1="0" y1="-86" x2="0" y2="-40" stroke="#4ade80" strokeWidth="1.5" strokeDasharray="3 4" opacity="0.8" />
         </g>
       ) : null}
-      {arrow(markRel, "#fb923c", 10, 4)}
+      {/* Bearing to the next mark: a bug on the rim, coloured by the side to leave it on. */}
+      <g transform={`rotate(${markRel})`}>
+        <path d="M0 -92 L -8 -106 L 8 -106 Z" fill={roundingColor[t.course.rounding]} stroke="rgba(0,0,0,0.5)" strokeWidth="1" />
+        <line x1="0" y1="-60" x2="0" y2="-88" stroke={roundingColor[t.course.rounding]} strokeWidth="3" strokeLinecap="round" />
+      </g>
+      <text y="62" textAnchor="middle" fontSize="11" fill="rgba(255,255,255,0.8)" fontFamily="ui-monospace, monospace">
+        {t.course.finished ? "" : `${fmt(t.course.distance, 0)} m`}
+      </text>
       {arrow(t.twaDeg, "#38bdf8", 34, 5)}
       {arrow(t.awaDeg, "#facc15", 24, 3.5)}
       {/* Boat */}
       <path d="M0 -34 C 12 -14, 12 18, 8 30 L -8 30 C -12 18, -12 -14, 0 -34 Z" fill="white" opacity="0.9" />
       <line x1="0" y1="-6" x2={Math.sin(((t.rudderDeg + 180) * Math.PI) / 180) * 14} y2={30 + 10} stroke="white" strokeWidth="2.5" opacity="0.8" />
     </svg>
+  );
+}
+
+function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => void }) {
+  const c = t.course;
+  const title = c.raceMode ? "Race" : c.custom ? "My course · practice" : "Practice course";
+  const btn = "pointer-events-auto rounded-full bg-white/10 px-3 py-1 text-xs hover:bg-white/20";
+  const sideText = c.rounding === "port" ? "leave to port (on your left)" : c.rounding === "starboard" ? "leave to starboard (on your right)" : "";
+  return (
+    <div className={`${panel} absolute right-4 top-4 w-72`} data-testid="course-panel">
+      <div className="text-[10px] uppercase tracking-widest text-sky-200/70">{title}</div>
+      {c.phase === "countdown" ? (
+        <div className="mt-1">
+          <div className="text-sm text-white/70">Start gun in</div>
+          <div className="font-mono text-4xl font-semibold tabular-nums text-amber-300">{formatTime(Math.ceil(c.countdown))}</div>
+          <div className="text-xs text-white/60">Stay behind the start line between the yellow buoys.</div>
+        </div>
+      ) : c.finished ? (
+        <div className="mt-1">
+          <div className="text-lg font-semibold text-emerald-300">Finished in {formatTime(c.elapsed)}!</div>
+          <table className="mt-1 w-full font-mono text-xs tabular-nums text-white/80">
+            <tbody>
+              {c.splits.map((time, i) => (
+                <tr key={i}>
+                  <td className="pr-2 font-sans">{c.markNames[i]}</td>
+                  <td className="text-right">{formatTime(time)}</td>
+                  <td className="pl-2 text-right text-white/50">+{formatTime(time - (i > 0 ? c.splits[i - 1] : 0))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
+          {c.overEarly ? <div className="mt-1 rounded-lg bg-rose-500/30 px-2 py-1 text-sm font-semibold text-rose-100">Over early! Go back behind the line.</div> : null}
+          <div className="mt-1 text-lg font-semibold">
+            {c.nextName}{" "}
+            {c.started && c.index < c.total ? (
+              <span className="text-sm text-white/50">
+                ({c.index + 1}/{c.total})
+              </span>
+            ) : null}
+          </div>
+          {sideText ? <div className="text-xs" style={{ color: roundingColor[c.rounding] }}>{sideText}</div> : null}
+          <div className="font-mono text-sm tabular-nums text-white/80">
+            {fmt(c.distance, 0)} m · bearing {fmt(c.bearingDeg, 0).padStart(3, "0")}°
+          </div>
+          {c.phase === "waiting" ? <div className="text-xs text-white/60">Cross the start line to start the clock.</div> : null}
+        </>
+      )}
+      <div className="mt-1 font-mono text-sm tabular-nums text-white/60">Time {formatTime(Math.max(0, c.elapsed))}</div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {c.phase === "countdown" || (c.raceMode && c.phase === "racing") ? (
+          <button className={btn} onClick={() => onAction("stopRace")}>
+            Stop race (G)
+          </button>
+        ) : (
+          <button className={`${btn} bg-amber-500/70 hover:bg-amber-500/90`} onClick={() => onAction("startRace")}>
+            {c.finished ? "Race again (G)" : "Start race (G)"}
+          </button>
+        )}
+        <button className={btn} onClick={() => onAction("resetCourse")}>
+          New course here (Shift+R)
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -206,28 +281,13 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
       </div>
 
       {/* Top-right course */}
-      <div className={`${panel} absolute right-4 top-4 w-64`}>
-        <div className="text-[10px] uppercase tracking-widest text-sky-200/70">Training course</div>
-        {t.course.finished ? (
-          <div className="mt-1 text-lg font-semibold text-emerald-300">Finished in {formatTime(t.course.elapsed)}!</div>
-        ) : (
-          <>
-            <div className="mt-1 text-lg font-semibold">
-              {t.course.nextName}{" "}
-              <span className="text-sm text-white/50">
-                ({t.course.index + 1}/{t.course.total})
-              </span>
-            </div>
-            <div className="font-mono text-sm tabular-nums text-white/80">
-              {fmt(t.course.distance, 0)} m · bearing {fmt(t.course.bearingDeg, 0).padStart(3, "0")}°
-            </div>
-          </>
-        )}
-        <div className="mt-1 font-mono text-sm tabular-nums text-white/60">Time {formatTime(t.course.elapsed)}</div>
-        <button className="pointer-events-auto mt-2 rounded-full bg-white/10 px-3 py-1 text-xs hover:bg-white/20" onClick={() => onAction("resetCourse")}>
-          New course here (Shift+R)
-        </button>
-      </div>
+      <CoursePanel t={t} onAction={onAction} />
+
+      {t.message ? (
+        <div className="absolute left-1/2 top-16 -translate-x-1/2 rounded-full bg-sky-500/80 px-5 py-2 text-center text-sm font-semibold shadow-lg" data-testid="game-message">
+          {t.message}
+        </div>
+      ) : null}
 
       {/* Bottom-left sails */}
       <div className={`${panel} absolute bottom-4 left-4 space-y-3`}>
@@ -309,7 +369,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
         <div className={`${panel} flex gap-3 px-3 py-2 text-[11px]`}>
           <span className="text-sky-300">● true wind</span>
           <span className="text-yellow-300">● apparent</span>
-          <span className="text-orange-400">● next mark</span>
+          <span className="text-orange-400">▼ next mark</span>
           {t.autopilot.engaged ? <span className="text-green-400">▲ autopilot</span> : null}
         </div>
       </div>
@@ -326,6 +386,9 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
           onClick={() => onAction("camera")}
         >
           Camera: {t.camera} (C)
+        </button>
+        <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={() => onAction("map")}>
+          Map (N)
         </button>
         <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={onToggleHelp}>
           Controls (H)
@@ -362,7 +425,9 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
     ["Mouse drag · wheel", "Look around · zoom"],
     ["[  /  ]", "Rotate the wind 10°"],
     ["-  /  =", "Wind speed −2 / +2 knots"],
-    ["Shift + R", "Lay a new course from where you are"],
+    ["Shift + R", "Lay a new windward-leeward course from where you are"],
+    ["G", "Start a race (30 s countdown) / stop racing"],
+    ["N  or  Tab", "Map: see your track, wind and marks; place your own marks"],
     ["P / Esc", "Pause"],
   ];
   return (
@@ -381,7 +446,9 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
         </table>
         <p className="mt-3 text-xs leading-relaxed text-white/60">
           Sailing tip: you cannot sail closer than about 40° to the wind (the red zone on the compass). To go upwind, zig-zag: tack by turning the bow through
-          the wind. A sail works best when trimmed just past the point where its front edge stops flapping.
+          the wind. A sail works best when trimmed just past the point where its front edge stops flapping. Racing: go around each mark keeping it on the side
+          its flag shows (red = mark on your left / port, green = on your right / starboard). Just touching a mark does not count. In strong wind, reef
+          the main (1) and furl the jib (2) before the boat heels too far.
         </p>
         <button className="mt-4 rounded-full bg-sky-400 px-4 py-1.5 text-sm font-semibold text-slate-950" onClick={onClose}>
           Close (H)

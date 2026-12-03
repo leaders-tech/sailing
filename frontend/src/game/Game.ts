@@ -17,7 +17,7 @@ import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullShape, type HullShape } from "./sim/hull";
 import { apparentWind, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
-import { Course, windwardLeewardCourse } from "./sim/course";
+import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
 import { seaStateForWind, WaveSet } from "./sim/waves";
 import { WindField } from "./sim/wind";
@@ -53,12 +53,47 @@ export interface Telemetry {
   throttle: number;
   camera: CameraMode;
   paused: boolean;
-  course: { nextName: string; distance: number; bearingDeg: number; elapsed: number; finished: boolean; started: boolean; index: number; total: number };
+  course: {
+    phase: RacePhase;
+    raceMode: boolean;
+    custom: boolean;
+    nextName: string;
+    rounding: Rounding | "line";
+    distance: number;
+    bearingDeg: number;
+    elapsed: number;
+    countdown: number;
+    overEarly: boolean;
+    splits: number[];
+    markNames: string[];
+    finished: boolean;
+    started: boolean;
+    index: number;
+    total: number;
+  };
+  /** Short news for the player ("Windward mark rounded"), empty when none. */
+  message: string;
   hint: string;
   fps: number;
 }
 
 const PHYSICS_DT = 1 / 120;
+const TRACK_MAX = 6000;
+
+/** Everything the map needs to draw, read straight from the game each map frame. */
+export interface MapData {
+  boat: { x: number; z: number; heading: number };
+  track: number[]; // x0, z0, x1, z1, ...
+  marks: Mark[];
+  startLine: Line;
+  finishLine: Line;
+  target: { x: number; z: number };
+  nextIndex: number;
+  windFromDeg: number;
+  windKn: number;
+  /** Marks the player is placing for their own course. */
+  draft: { x: number; z: number; rounding: Rounding }[];
+}
 const START = { x: 0, z: 140 };
 
 export class Game {
@@ -76,6 +111,13 @@ export class Game {
   private wind = new WindField(0, 12, 7);
   private waves: WaveSet;
   private course: Course;
+  private customCourseActive = false;
+  /** Marks placed on the map for the player's own course. */
+  private draft: { x: number; z: number; rounding: Rounding }[] = [];
+  private track: number[] = [];
+  private trackTimer = 0;
+  private message = "";
+  private messageTimer = 0;
   private spec = FIRST_25;
   private boat = createBoatState(START.x, START.z, 40 * DEG);
   private controls: BoatControls = {
@@ -151,8 +193,8 @@ export class Game {
     this.spray = new Spray();
     this.scene.add(this.spray.points);
 
-    this.course = new Course(windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir));
-    this.buoys = new MarkBuoys(this.course.marks);
+    this.course = windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir);
+    this.buoys = new MarkBuoys(this.course);
     this.scene.add(this.buoys.group);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -220,12 +262,82 @@ export class Game {
     this.syncWindUniforms();
   }
 
+  /** Lay a fresh windward-leeward course with its start line just ahead of the boat. */
   resetCourse() {
-    this.course = new Course(windwardLeewardCourse(this.boat.x, this.boat.z - 40, this.wind.baseDir));
+    const w = this.wind.baseDir;
+    this.setCourse(windwardLeewardCourse(this.boat.x + Math.sin(w) * 40, this.boat.z - Math.cos(w) * 40, w), false);
+  }
+
+  /** Sail the marks placed on the map, in order. */
+  useDraftCourse(): boolean {
+    if (this.draft.length === 0) return false;
+    this.setCourse(customCourse(this.boat.x, this.boat.z, this.draft), true);
+    return true;
+  }
+
+  /** Start a race on the current course: 30 second countdown to the gun. */
+  startRace() {
+    this.course.startRace(30);
+    this.say("Race starts in 30 seconds. Be behind the start line at the gun!");
+  }
+
+  /** Stop racing and go back to practice on the same course. */
+  stopRace() {
+    this.course.reset();
+  }
+
+  private setCourse(course: Course, custom: boolean) {
+    this.course = course;
+    this.customCourseActive = custom;
     this.scene.remove(this.buoys.group);
     this.buoys.dispose();
-    this.buoys = new MarkBuoys(this.course.marks);
+    this.buoys = new MarkBuoys(this.course);
     this.scene.add(this.buoys.group);
+  }
+
+  // ---- Map ----
+
+  mapData(): MapData {
+    const t = this.course.target();
+    return {
+      boat: { x: this.boat.x, z: this.boat.z, heading: this.boat.heading },
+      track: this.track,
+      marks: this.course.marks,
+      startLine: this.course.startLine,
+      finishLine: this.course.finishLine,
+      target: { x: t.x, z: t.z },
+      nextIndex: this.course.nextIndex,
+      windFromDeg: wrap360(this.wind.baseDir / DEG),
+      windKn: this.wind.baseSpeed / KNOT,
+      draft: this.draft,
+    };
+  }
+
+  /** Wind at a point right now (for the map's wind arrows). */
+  windAt(x: number, z: number) {
+    return this.wind.sample(x, z, this.time);
+  }
+
+  addDraftMark(x: number, z: number) {
+    this.draft.push({ x, z, rounding: "port" });
+  }
+
+  removeDraftMark(index: number) {
+    this.draft.splice(index, 1);
+  }
+
+  toggleDraftSide(index: number) {
+    const m = this.draft[index];
+    if (m) m.rounding = m.rounding === "port" ? "starboard" : "port";
+  }
+
+  clearDraft() {
+    this.draft.length = 0;
+  }
+
+  private say(text: string) {
+    this.message = text;
+    this.messageTimer = 5;
   }
 
   dispose() {
@@ -271,6 +383,10 @@ export class Game {
     if (inp.wasPressed("Minus")) this.changeWind(0, -2);
     if (inp.wasPressed("Equal")) this.changeWind(0, 2);
     if (inp.wasPressed("KeyR") && inp.isDown("ShiftLeft", "ShiftRight")) this.resetCourse();
+    if (inp.wasPressed("KeyG")) {
+      if (this.course.phase === "countdown" || (this.course.raceMode && this.course.phase === "racing")) this.stopRace();
+      else this.startRace();
+    }
     if (this.paused) return;
 
     // Autopilot: K locks the heading, , and . move the course 1° (Shift: 10°).
@@ -395,8 +511,28 @@ export class Game {
       this.accumulator -= PHYSICS_DT;
     }
 
-    const passed = this.course.update(b.x, b.z, dt, Math.abs(b.u) > 0.5);
-    void passed;
+    const wasPhase = this.course.phase;
+    const wasOver = this.course.overEarly;
+    const passed = this.course.update(b.x, b.z, dt);
+    if (passed >= 0 && passed < this.course.marks.length) this.say(`${this.course.marks[passed].name} rounded at ${clock(this.course.elapsed)}.`);
+    if (passed === this.course.marks.length) this.say(`Finished in ${clock(this.course.elapsed)}!`);
+    if (wasPhase === "countdown" && this.course.phase === "racing") {
+      this.say(this.course.overEarly ? "Over early! Sail back behind the start line, then start again." : "Start! Cross the line and race.");
+    }
+    if (wasPhase === "waiting" && this.course.phase === "racing") this.say("Clock started. Round the marks in order.");
+    if (wasOver && !this.course.overEarly) this.say("Clear. Now cross the start line.");
+    if (this.messageTimer > 0) this.messageTimer -= dt;
+
+    // Track for the map: a point every second when the boat has moved.
+    this.trackTimer -= dt;
+    if (this.trackTimer <= 0) {
+      this.trackTimer = 1;
+      const n = this.track.length;
+      if (n < 2 || Math.hypot(this.track[n - 2] - b.x, this.track[n - 1] - b.z) > 2) {
+        this.track.push(b.x, b.z);
+        if (this.track.length > TRACK_MAX * 2) this.track.splice(0, 2);
+      }
+    }
   }
 
   private updateVisuals(dt: number) {
@@ -443,7 +579,7 @@ export class Game {
     this.ocean.material.uniforms.uFoam.value = this.foam.texture;
     this.foam.originUniform(this.ocean.material.uniforms.uFoamOrigin.value);
 
-    this.buoys.update(t, this.course.nextIndex, this.waterHeight);
+    this.buoys.update(t, this.course.target(), this.waterHeight, this.camera.position);
     this.env.follow(b.x, 0, b.z);
     this.rig.update(dt || 1 / 60, g, b.heading, this.yacht.helmPosition(this.helmLocal), this.waterHeight);
     this.ocean.update(t, this.camera);
@@ -566,15 +702,24 @@ export class Game {
       camera: this.rig.mode,
       paused: this.paused,
       course: {
+        phase: cs.phase,
+        raceMode: this.course.raceMode,
+        custom: this.customCourseActive,
         nextName: cs.nextName,
+        rounding: cs.nextRounding,
         distance: cs.distance,
         bearingDeg: wrap360(cs.bearing / DEG),
         elapsed: cs.elapsed,
+        countdown: cs.countdown,
+        overEarly: cs.overEarly,
+        splits: cs.splits,
+        markNames: [...this.course.marks.map((m) => m.name), "Finish"],
         finished: cs.finished,
         started: cs.started,
         index: cs.nextIndex,
         total: cs.total,
       },
+      message: this.messageTimer > 0 ? this.message : "",
       hint: this.hint(twa, mainState, jibState),
       fps: this.fps,
     };
@@ -596,4 +741,11 @@ export class Game {
       return `The ${main === "stalled" ? "mainsail" : "jib"} is stalled: ease out (${main === "stalled" ? "S" : "↓"}) until it just stops flapping.`;
     return "Sails are drawing well. Ease until the edge starts to flap, then trim in a little.";
   }
+}
+
+/** m:ss for messages. */
+function clock(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
 }

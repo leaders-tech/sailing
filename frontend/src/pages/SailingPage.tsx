@@ -7,6 +7,7 @@ Copy this file as a starting point for another full-screen game mode page.
 import { useEffect, useRef, useState } from "react";
 import { Game, type Telemetry } from "../game/Game";
 import { Hud } from "../game/hud/Hud";
+import { MapPanel } from "../game/hud/MapPanel";
 
 export function SailingPage() {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -14,6 +15,8 @@ export function SailingPage() {
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [started, setStarted] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [showMap, setShowMap] = useState(false);
+  const [game, setGame] = useState<Game | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -23,6 +26,8 @@ export function SailingPage() {
     try {
       game = new Game(el, setTelemetry);
       gameRef.current = game;
+      const created = game;
+      queueMicrotask(() => setGame(created));
     } catch (e) {
       const message = e instanceof Error ? e.message : "Could not start 3D graphics.";
       // Report after the effect finishes, so React does not render twice in a row.
@@ -37,6 +42,7 @@ export function SailingPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === "KeyH") setShowHelp((v) => !v);
+      if (started && (e.code === "KeyN" || e.code === "Tab")) setShowMap((v) => !v);
       if (!started && (e.code === "Enter" || e.code === "Space")) setStarted(true);
     };
     window.addEventListener("keydown", onKey);
@@ -50,6 +56,9 @@ export function SailingPage() {
     if (a === "motor") g.toggleMotor();
     if (a === "camera") g.cycleCamera();
     if (a === "resetCourse") g.resetCourse();
+    if (a === "startRace") g.startRace();
+    if (a === "stopRace") g.stopRace();
+    if (a === "map") setShowMap((v) => !v);
     if (a === "autopilot") g.toggleAutopilot();
     if (a === "main") g.cycleMain();
     if (a === "jib") g.cycleJib();
@@ -61,6 +70,7 @@ export function SailingPage() {
     <div className="fixed inset-0 overflow-hidden bg-slate-900">
       <div ref={containerRef} className="absolute inset-0" data-testid="game-canvas" />
       {telemetry && started ? <Hud t={telemetry} showHelp={showHelp} onToggleHelp={() => setShowHelp((v) => !v)} onAction={onAction} /> : null}
+      {game && started && showMap ? <MapPanel game={game} onClose={() => setShowMap(false)} /> : null}
       {!started ? (
         <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-slate-950/60 via-slate-950/20 to-slate-950/60 p-4">
           <div className="max-w-lg rounded-3xl bg-slate-950/60 p-8 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur-md">
@@ -73,7 +83,11 @@ export function SailingPage() {
               <li>
                 <b className="text-sky-200">T</b> auto-trim · <b className="text-sky-200">C</b> camera · <b className="text-sky-200">H</b> all controls
               </li>
-              <li>Training: round the orange marks and sail back to the yellow finish buoy.</li>
+              <li>
+                <b className="text-sky-200">1 / 2 / 3</b> main, jib, gennaker up / down · <b className="text-sky-200">K</b> autopilot ·{" "}
+                <b className="text-sky-200">N</b> map
+              </li>
+              <li>Cross the start line, round the orange marks (flag colour shows the side), and finish back through the line. Press G to race.</li>
             </ul>
             {error ? <p className="mt-4 rounded-xl bg-rose-500/20 px-3 py-2 text-sm text-rose-200">{error}</p> : null}
             <button className="mt-6 rounded-full bg-sky-400 px-6 py-2.5 font-semibold text-slate-950 hover:bg-sky-300" onClick={() => setStarted(true)}>
