@@ -351,7 +351,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
             Motor {t.motorOn ? `${Math.round(t.throttle * 100)}%` : "off"} (M)
           </button>
         </div>
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex max-w-60 flex-wrap items-center gap-2 text-xs">
           <button
             className={`pointer-events-auto rounded-full px-3 py-1 ${t.autopilot.engaged ? "bg-green-500/80" : "bg-white/10 hover:bg-white/20"}`}
             onClick={() => onAction("autopilot")}
@@ -384,8 +384,8 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
         </div>
       </div>
 
-      {/* Hint */}
-      <div className="absolute bottom-6 left-1/2 max-w-xl -translate-x-1/2 rounded-full bg-slate-950/55 px-5 py-2 text-center text-sm shadow-lg backdrop-blur-md">
+      {/* Hint: at the bottom on wide screens, under the toolbar on narrow ones so it does not cover the panels. */}
+      <div className="absolute left-1/2 top-28 max-w-xs -translate-x-1/2 rounded-2xl bg-slate-950/55 px-4 py-2 text-center text-xs shadow-lg backdrop-blur-md xl:bottom-6 xl:top-auto xl:max-w-xl xl:rounded-full xl:px-5 xl:text-sm">
         {t.hint}
       </div>
 
