@@ -1,4 +1,4 @@
-"""Handle login, refresh, logout, and current-user auth endpoints.
+"""Handle sign-up, login, refresh, logout, and current-user auth endpoints.
 
 Edit this file when auth endpoint behavior, cookies, or refresh-session rules change.
 Copy the route and helper pattern here when you add another small auth endpoint group.
@@ -7,20 +7,27 @@ Copy the route and helper pattern here when you add another small auth endpoint 
 from __future__ import annotations
 
 import hmac
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from aiohttp import web
 
-from backend.app_keys import DB, SETTINGS
+from backend.app_keys import DB, SETTINGS, SIGNUP_LIMITER
 from backend.auth.access import require_user
-from backend.auth.passwords import verify_password
+from backend.auth.passwords import hash_password, verify_password
 from backend.auth.tokens import build_access_token, create_refresh_token_pair, hash_refresh_token
 from backend.config import Settings
+from backend.db.players import ensure_profile
 from backend.db.refresh_sessions import create_session, delete_expired_sessions, delete_session, get_session, rotate_session
-from backend.db.users import get_user_by_id, get_user_by_username, row_to_user
+from backend.db.users import create_user_if_missing, get_user_by_id, get_user_by_username, row_to_user, username_taken
 from backend.http.json_api import AppError, ok, read_json
 from backend.http.middleware import require_allowed_origin
+from backend.http.rate_limit import client_ip
+
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]{3,20}$")
+MIN_PASSWORD = 8
+MAX_PASSWORD = 128
 
 
 def _set_auth_cookies(response: web.StreamResponse, settings: Settings, user: dict[str, Any], refresh_cookie_value: str) -> None:
@@ -68,11 +75,17 @@ async def login(request: web.Request) -> web.Response:
         raise AppError(400, "bad_request", "Username and password are required.")
 
     db = request.app[DB]
-    settings = request.app[SETTINGS]
     user_row = await get_user_by_username(db, username)
     if user_row is None or not verify_password(user_row["password_hash"], password):
         raise AppError(401, "invalid_credentials", "Wrong username or password.")
 
+    return await _start_session(request, user_row)
+
+
+async def _start_session(request: web.Request, user_row) -> web.Response:
+    """Create a refresh session and set both login cookies for this user."""
+    db = request.app[DB]
+    settings = request.app[SETTINGS]
     old_cookie = _parse_refresh_cookie(request.cookies.get(settings.refresh_cookie_name))
     if old_cookie is not None:
         await delete_session(db, old_cookie[0])
@@ -87,6 +100,41 @@ async def login(request: web.Request) -> web.Response:
     response = ok({"user": user})
     _set_auth_cookies(response, settings, user, f"{session_id}.{raw_token}")
     return response
+
+
+def signup_problem(username: str, password: str) -> str | None:
+    """Return what is wrong with a new username and password, or None when both are fine."""
+    if not USERNAME_PATTERN.match(username):
+        return "Username must be 3 to 20 letters, digits, _ or -."
+    if len(password) < MIN_PASSWORD:
+        return f"Password must be at least {MIN_PASSWORD} characters."
+    if len(password) > MAX_PASSWORD:
+        return f"Password must be at most {MAX_PASSWORD} characters."
+    if password.lower() == username.lower():
+        return "Password must not be the same as the username."
+    return None
+
+
+async def signup(request: web.Request) -> web.Response:
+    """Create a new player account and log it in straight away."""
+    require_allowed_origin(request)
+    if not request.app[SIGNUP_LIMITER].allow(client_ip(request)):
+        raise AppError(429, "too_many_requests", "Too many sign-ups from this network. Try again later.")
+    payload = await read_json(request)
+    username = str(payload.get("username", "")).strip()
+    password = str(payload.get("password", ""))
+    problem = signup_problem(username, password)
+    if problem:
+        raise AppError(400, "bad_request", problem)
+    db = request.app[DB]
+    if await username_taken(db, username):
+        raise AppError(409, "username_taken", "That username is taken. Pick another one.")
+    await create_user_if_missing(db, username, hash_password(password), False)
+    user_row = await get_user_by_username(db, username)
+    if user_row is None:
+        raise AppError(409, "username_taken", "That username is taken. Pick another one.")
+    await ensure_profile(db, user_row["id"])
+    return await _start_session(request, user_row)
 
 
 async def refresh(request: web.Request) -> web.Response:
@@ -145,6 +193,7 @@ async def me(request: web.Request) -> web.Response:
 
 
 def setup_auth_routes(app: web.Application) -> None:
+    app.router.add_post("/api/auth/signup", signup)
     app.router.add_post("/api/auth/login", login)
     app.router.add_post("/api/auth/refresh", refresh)
     app.router.add_post("/api/auth/logout", logout)

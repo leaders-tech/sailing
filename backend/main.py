@@ -10,16 +10,19 @@ import logging
 
 from aiohttp import web
 
-from backend.app_keys import DB, SETTINGS, WS_HUB
+from backend.app_keys import DB, ROOMS, SETTINGS, SIGNUP_LIMITER, WS_HUB
 from backend.auth.routes import setup_auth_routes
 from backend.config import Settings, load_settings, validate_settings
 from backend.db.connection import open_db
 from backend.db.migrations import run_migrations
 from backend.db.seed import ensure_admin, seed_dev_data
+from backend.game.routes import setup_shop_routes
 from backend.http.middleware import cors_middleware, error_middleware, request_logging_middleware
+from backend.http.rate_limit import RateLimiter
 from backend.http.routes import setup_api_routes
 from backend.logging_config import configure_logging
 from backend.ws.hub import WebSocketHub
+from backend.ws.rooms import RoomManager
 from backend.ws.routes import setup_ws_routes
 
 LOGGER = logging.getLogger("backend.app")
@@ -61,9 +64,13 @@ def create_app(settings: Settings | None = None) -> web.Application:
     app = web.Application(middlewares=[request_logging_middleware, error_middleware, cors_middleware])
     app[SETTINGS] = resolved_settings
     app[WS_HUB] = WebSocketHub()
+    app[ROOMS] = RoomManager()
+    # At most 10 new accounts per network address in 10 minutes.
+    app[SIGNUP_LIMITER] = RateLimiter(10, 600)
 
     setup_auth_routes(app)
     setup_api_routes(app)
+    setup_shop_routes(app)
     setup_ws_routes(app)
 
     app.on_startup.append(on_startup)

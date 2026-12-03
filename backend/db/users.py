@@ -49,6 +49,19 @@ async def user_exists(db: aiosqlite.Connection, username: str) -> bool:
     return await cursor.fetchone() is not None
 
 
+async def username_taken(db: aiosqlite.Connection, username: str) -> bool:
+    """True when a user with this name exists, ignoring upper/lower case (so "Anna" and "anna" clash)."""
+    cursor = await db.execute(
+        """
+        SELECT 1
+        FROM users
+        WHERE lower(username) = lower(?)
+        """,
+        (username,),
+    )
+    return await cursor.fetchone() is not None
+
+
 async def get_user_by_id(db: aiosqlite.Connection, user_id: int) -> aiosqlite.Row | None:
     cursor = await db.execute(
         """

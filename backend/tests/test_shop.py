@@ -1,0 +1,85 @@
+"""Test the boat shop: buying with coins, choosing owned boats, and solo race rewards.
+
+Edit this file when shop prices, rewards, or shop endpoints change.
+Copy a test pattern here when you add another shop rule.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from backend.app_keys import DB
+from backend.db.players import add_coins
+from backend.db.users import get_user_by_username
+from backend.game.boats import BOAT_PRICES
+from backend.game.rewards import coins_for_place
+from backend.tests.conftest import login
+
+
+async def _login_new(client, create_user, auth_headers, name: str = "sam") -> int:
+    await create_user(name, "sailing123")
+    await login(client, name, "sailing123", auth_headers)
+    row = await get_user_by_username(client.app[DB], name)
+    return int(row["id"])
+
+
+def test_rewards_table() -> None:
+    assert coins_for_place(1, 4) == 100
+    assert coins_for_place(2, 4) == 60
+    assert coins_for_place(4, 4) == 20
+    assert coins_for_place(1, 1) == 15
+    assert coins_for_place(1, 3, multiplayer=True) == 125
+
+
+@pytest.mark.asyncio
+async def test_shop_requires_login(client) -> None:
+    response = await client.post("/api/shop/state", json={})
+    assert response.status == 401
+
+
+@pytest.mark.asyncio
+async def test_buy_needs_enough_coins_then_selects_boat(client, create_user, auth_headers) -> None:
+    user_id = await _login_new(client, create_user, auth_headers)
+    poor = await client.post("/api/shop/buy", json={"boat_id": "sport20"}, headers=auth_headers)
+    assert poor.status == 400
+    assert (await poor.json())["error"]["code"] == "not_enough_coins"
+
+    await add_coins(client.app[DB], user_id, 350)
+    bought = await client.post("/api/shop/buy", json={"boat_id": "sport20"}, headers=auth_headers)
+    assert bought.status == 200
+    wallet = (await bought.json())["data"]["wallet"]
+    assert wallet["coins"] == 350 - BOAT_PRICES["sport20"]
+    assert wallet["selected"] == "sport20"
+    assert set(wallet["owned"]) == {"cruiser25", "sport20"}
+
+    # Buying again costs nothing more.
+    again = await client.post("/api/shop/buy", json={"boat_id": "sport20"}, headers=auth_headers)
+    assert (await again.json())["data"]["wallet"]["coins"] == 50
+
+
+@pytest.mark.asyncio
+async def test_select_only_owned_known_boats(client, create_user, auth_headers) -> None:
+    await _login_new(client, create_user, auth_headers)
+    not_owned = await client.post("/api/shop/select", json={"boat_id": "cat20"}, headers=auth_headers)
+    assert not_owned.status == 400
+    unknown = await client.post("/api/shop/select", json={"boat_id": "spaceship"}, headers=auth_headers)
+    assert unknown.status == 400
+    starter = await client.post("/api/shop/select", json={"boat_id": "cruiser25"}, headers=auth_headers)
+    assert starter.status == 200
+
+
+@pytest.mark.asyncio
+async def test_solo_race_reward_rules(client, create_user, auth_headers) -> None:
+    await _login_new(client, create_user, auth_headers)
+    short = await client.post("/api/shop/race-reward", json={"place": 1, "boats": 4, "seconds": 20}, headers=auth_headers)
+    assert short.status == 400
+    too_many = await client.post("/api/shop/race-reward", json={"place": 1, "boats": 9, "seconds": 600}, headers=auth_headers)
+    assert too_many.status == 400
+    win = await client.post("/api/shop/race-reward", json={"place": 1, "boats": 4, "seconds": 600}, headers=auth_headers)
+    assert win.status == 200
+    data = (await win.json())["data"]
+    assert data["coins"] == 100
+    assert data["wallet"]["coins"] == 100
+    # A second claim straight away is refused.
+    again = await client.post("/api/shop/race-reward", json={"place": 1, "boats": 4, "seconds": 600}, headers=auth_headers)
+    assert again.status == 429
