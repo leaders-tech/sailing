@@ -16,6 +16,12 @@ export interface SailSpec {
   /** Angle of attack where the sail stalls, degrees. */
   stallAngle: number;
   maxLift: number;
+  /** Drag of the sail cloth when flowing well (deep, full sails have more). Default 0.03. */
+  profileDrag?: number;
+  /** Extra drag that grows with lift squared. Default 0.045. */
+  inducedDrag?: number;
+  /** Extra drag while the sail flaps (flogging cloth). Default 0. */
+  flogDrag?: number;
 }
 
 export interface YachtSpec {
@@ -35,6 +41,8 @@ export interface YachtSpec {
   motorThrust: number; // N
   main: SailSpec;
   jib: SailSpec;
+  /** Big, very full downwind sail flown from a bowsprit. */
+  gennaker: SailSpec;
   // Geometry used by the 3D model, m
   freeboard: number;
   mastX: number; // forward of centre
@@ -44,6 +52,9 @@ export interface YachtSpec {
   jibFoot: number;
   forestayHeight: number; // above deck, where the jib head sits
   keelDepth: number; // below waterline
+  bowspritLength: number; // how far the retractable bowsprit sticks out past the bow
+  gennakerLuff: number; // luff length from bowsprit end to the halyard at the mast
+  gennakerFoot: number;
 }
 
 export const FIRST_25: YachtSpec = {
@@ -61,6 +72,20 @@ export const FIRST_25: YachtSpec = {
   motorThrust: 1300,
   main: { area: 15, ceHeight: 4.4, ceX: -0.35, minAngle: 2, maxAngle: 85, stallAngle: 21, maxLift: 1.45 },
   jib: { area: 11, ceHeight: 3.4, ceX: 2.0, minAngle: 9, maxAngle: 70, stallAngle: 19, maxLift: 1.35 },
+  // Asymmetric gennaker: lots of area and camber. Cannot be sheeted in tight (minAngle), so it only
+  // works with the wind on the beam or further aft; closer to the wind it flogs and just drags.
+  gennaker: {
+    area: 34,
+    ceHeight: 4.6,
+    ceX: 3.0,
+    minAngle: 34,
+    maxAngle: 115,
+    stallAngle: 30,
+    maxLift: 1.7,
+    profileDrag: 0.09,
+    inducedDrag: 0.07,
+    flogDrag: 0.5,
+  },
   freeboard: 0.8,
   mastX: 0.9,
   mastHeight: 9.6,
@@ -69,6 +94,9 @@ export const FIRST_25: YachtSpec = {
   jibFoot: 2.9,
   forestayHeight: 8.3,
   keelDepth: 1.45,
+  bowspritLength: 1.5,
+  gennakerLuff: 9.2,
+  gennakerFoot: 4.6,
 };
 
 export const YACHTS: YachtSpec[] = [FIRST_25];
