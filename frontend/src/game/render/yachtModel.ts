@@ -10,6 +10,7 @@ Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the
 import * as THREE from "three";
 import type { SailResult } from "../sim/boat";
 import { GennakerCloth } from "./gennakerCloth";
+import { makeTranslucent } from "./translucent";
 import { hullShape, sectionPoint, type HullShape } from "../sim/hull";
 import { clamp, DEG, smoothstep } from "../sim/math";
 import type { YachtSpec } from "../sim/yachts";
@@ -65,7 +66,7 @@ function buildHull(spec: YachtSpec): THREE.BufferGeometry {
   const colors: number[] = [];
   const indices: number[] = [];
   const cols = SECTION_POINTS * 2 + 1;
-  const white = new THREE.Color(0.95, 0.95, 0.93);
+  const white = new THREE.Color(0.86, 0.86, 0.84); // a touch below pure white, so the sun can still shade it
   const stripe = new THREE.Color(0.05, 0.13, 0.3);
   const antifoul = new THREE.Color(0.12, 0.14, 0.2);
   const colourAt = (s: number, y: number) => {
@@ -302,13 +303,32 @@ export class YachtModel {
     this.deckY = deckAtMast;
     const mastZ = -spec.mastX;
 
-    const hullMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.0, side: THREE.DoubleSide });
-    const deckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide });
+    // Gelcoat: a glossy clear layer over the paint gives the hull sharp sun and sky reflections.
+    const hullMat = new THREE.MeshPhysicalMaterial({
+      vertexColors: true,
+      roughness: 0.5,
+      metalness: 0.0,
+      clearcoat: 1,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.1,
+      side: THREE.DoubleSide,
+    });
+    const deckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide, envMapIntensity: 0.6 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x20252b, roughness: 0.5 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.25, metalness: 0.9 });
     const teakMat = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.7 });
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x0b1722, roughness: 0.05, metalness: 0.3 });
-    const sailMat = new THREE.MeshStandardMaterial({ color: 0xf6f3ea, roughness: 0.85, side: THREE.DoubleSide });
+    // Sailcloth: soft sheen at grazing angles, like woven fabric.
+    const sailMat = new THREE.MeshPhysicalMaterial({
+      color: 0xf1eee4,
+      roughness: 0.8,
+      sheen: 0.6,
+      sheenRoughness: 0.5,
+      sheenColor: new THREE.Color(0xffffff),
+      envMapIntensity: 0.7,
+      side: THREE.DoubleSide,
+    });
+    makeTranslucent(sailMat, 0.4);
     const ropeMat = new THREE.LineBasicMaterial({ color: 0x2a2a2a });
     this.disposables.push(hullMat, deckMat, darkMat, metalMat, teakMat, glassMat, sailMat, ropeMat);
 
@@ -327,7 +347,7 @@ export class YachtModel {
     // Cabin with windows.
     const cabinLen = spec.loa * 0.34;
     const cabinZ = -spec.loa * 0.02;
-    const cabinMat = new THREE.MeshStandardMaterial({ color: 0xeeeeea, roughness: 0.45 });
+    const cabinMat = new THREE.MeshPhysicalMaterial({ color: 0xdcdcd6, roughness: 0.45, clearcoat: 0.6, clearcoatRoughness: 0.15 });
     const nonSkidMat = new THREE.MeshStandardMaterial({ color: 0xb9b3a4, roughness: 0.95 });
     this.disposables.push(cabinMat, nonSkidMat);
     // Tall enough to sink into the cambered deck everywhere, so no gap shows at its base.
