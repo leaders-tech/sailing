@@ -5,33 +5,42 @@ Copy a test pattern here when you add another yacht or physics feature.
 */
 
 import { describe, expect, it } from "vitest";
-import { createBoatState, idealSheet, apparentWind, stepBoat, vmgToWind, type BoatControls } from "./boat";
+import { apparentWind, computeSailForces, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls } from "./boat";
 import { DEG, KNOT } from "./math";
 import { FIRST_25 } from "./yachts";
 
-function sailSteady(twaDeg: number, windKnots = 12, seconds = 90, autoTrim = true) {
+interface SailSetup {
+  mainHoist?: number;
+  jibHoist?: number;
+  gennakerHoist?: number;
+}
+
+function sailSteady(twaDeg: number, windKnots = 12, seconds = 90, autoTrim = true, setup: SailSetup = {}) {
   const s = createBoatState(0, 0, twaDeg * DEG); // wind from north, heading = TWA
-  const c: BoatControls = { rudder: 0, mainSheet: 0.3, jibSheet: 0.3, throttle: 0, motorOn: false };
+  const c: BoatControls = { rudder: 0, mainSheet: 0.3, jibSheet: 0.3, throttle: 0, motorOn: false, gennakerSheet: 0.5, ...setup };
   const windSpeed = windKnots * KNOT;
   const dt = 1 / 120;
   let heelSum = 0;
+  let maxHeel = 0;
   let samples = 0;
   for (let t = 0; t < seconds; t += dt) {
     if (autoTrim) {
       const aw = apparentWind(s, 0, windSpeed);
       c.mainSheet = idealSheet(aw.awF, aw.awR, FIRST_25.main);
       c.jibSheet = idealSheet(aw.awF, aw.awR, FIRST_25.jib);
+      c.gennakerSheet = idealSheet(aw.awF, aw.awR, FIRST_25.gennaker);
     }
     // A simple helmsman that holds the heading.
     const err = s.heading - twaDeg * DEG;
     c.rudder = Math.max(-0.5, Math.min(0.5, -err * 2 - s.yawRate * 1.5));
     stepBoat(FIRST_25, s, c, 0, windSpeed, dt);
+    maxHeel = Math.max(maxHeel, Math.abs(s.heel));
     if (t > seconds - 20) {
       heelSum += s.heel;
       samples++;
     }
   }
-  return { state: s, speedKn: s.u / KNOT, heelDeg: heelSum / samples / DEG, vmgKn: vmgToWind(s, 0) / KNOT };
+  return { state: s, speedKn: s.u / KNOT, heelDeg: heelSum / samples / DEG, maxHeelDeg: maxHeel / DEG, vmgKn: vmgToWind(s, 0) / KNOT };
 }
 
 describe("yacht physics", () => {
@@ -92,5 +101,36 @@ describe("yacht physics", () => {
     for (let t = 0; t < 60; t += 1 / 120) stepBoat(FIRST_25, s, c, 0, 0, 1 / 120);
     expect(s.u / KNOT).toBeGreaterThan(4.5);
     expect(s.u / KNOT).toBeLessThan(7.5);
+  });
+
+  it("a gennaker makes the boat faster on a broad reach", () => {
+    const plain = sailSteady(135, 12).speedKn;
+    const genn = sailSteady(135, 12, 90, true, { gennakerHoist: 1, jibHoist: 0 }).speedKn;
+    expect(genn).toBeGreaterThan(plain * 1.08);
+  });
+
+  it("a gennaker helps on a beam reach too", () => {
+    const plain = sailSteady(100, 10).speedKn;
+    const genn = sailSteady(100, 10, 90, true, { gennakerHoist: 1, jibHoist: 0 }).speedKn;
+    expect(genn).toBeGreaterThan(plain);
+  });
+
+  it("a gennaker hurts close-hauled: it flogs and drags", () => {
+    const plain = sailSteady(45, 12);
+    const genn = sailSteady(45, 12, 90, true, { gennakerHoist: 1 });
+    expect(genn.vmgKn).toBeLessThan(plain.vmgKn * 0.9);
+    const r = computeSailForces(FIRST_25, plain.state, { rudder: 0, mainSheet: 0.2, jibSheet: 0.2, throttle: 0, motorOn: false, gennakerHoist: 1, gennakerSheet: 0 }, 0, 12 * KNOT);
+    expect(r.gennaker.driveForce).toBeLessThan(0);
+  });
+
+  it("a lowered main and furled jib give no drive", () => {
+    const { speedKn } = sailSteady(90, 12, 60, true, { mainHoist: 0, jibHoist: 0 });
+    expect(speedKn).toBeLessThan(1.6);
+  });
+
+  it("reefing the main and furling the jib cut heel in strong wind", () => {
+    const full = sailSteady(60, 24, 60);
+    const reefed = sailSteady(60, 24, 60, true, { mainHoist: 0.55, jibHoist: 0.5 });
+    expect(Math.abs(reefed.heelDeg)).toBeLessThan(Math.abs(full.heelDeg) - 3);
   });
 });

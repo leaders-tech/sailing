@@ -23,6 +23,12 @@ export interface BoatControls {
   /** -1 .. 1 motor throttle, used only when motorOn. */
   throttle: number;
   motorOn: boolean;
+  /** How much of each sail is set, 0 = down / furled, 1 = fully up. Defaults: main 1, jib 1, gennaker 0. */
+  mainHoist?: number;
+  jibHoist?: number;
+  gennakerHoist?: number;
+  /** Gennaker sheet, 0 = trimmed in, 1 = eased. Default 0.5. */
+  gennakerSheet?: number;
 }
 
 export type SailState = "luffing" | "good" | "stalled" | "eased";
@@ -61,6 +67,7 @@ export interface SailForces {
   yawMoment: number;
   main: SailResult;
   jib: SailResult;
+  gennaker: SailResult;
   apparent: ApparentWind;
 }
 
@@ -77,9 +84,10 @@ export function sailLift(aoa: number, spec: SailSpec): number {
 }
 
 /** Drag coefficient for a sail: small when flowing, large when flat across the wind. */
-export function sailDrag(aoa: number, lift: number): number {
+export function sailDrag(aoa: number, lift: number, spec?: SailSpec): number {
   const s = Math.sin(aoa);
-  return 0.03 + 1.25 * s * s + 0.045 * lift * lift;
+  const flog = (spec?.flogDrag ?? 0) * (1 - smoothstep(2 * DEG, 8 * DEG, aoa));
+  return (spec?.profileDrag ?? 0.03) + 1.25 * s * s + (spec?.inducedDrag ?? 0.045) * lift * lift + flog;
 }
 
 /**
@@ -117,7 +125,7 @@ export function sailForce(awF: number, awR: number, sheet: number, spec: SailSpe
   }
 
   const cl = sailLift(aoa, spec);
-  const cd = sailDrag(aoa, cl);
+  const cd = sailDrag(aoa, cl, spec);
   const cosHeel = Math.cos(heel);
   const q = 0.5 * RHO_AIR * aws * aws * area * cosHeel * cosHeel;
   const fF = q * (cl * lF + cd * ux);
@@ -155,18 +163,28 @@ export function apparentWind(state: BoatState, windFrom: number, windSpeed: numb
 
 export function computeSailForces(spec: YachtSpec, state: BoatState, controls: BoatControls, windFrom: number, windSpeed: number): SailForces {
   const aw = apparentWind(state, windFrom, windSpeed);
-  const main = sailForce(aw.awF, aw.awR, controls.mainSheet, spec.main, state.heel);
-  // The main blankets the jib when sailing almost dead downwind.
-  const jibShadow = 1 - 0.75 * smoothstep(140 * DEG, 170 * DEG, Math.abs(aw.angle));
-  const jib = sailForce(aw.awF, aw.awR, controls.jibSheet, spec.jib, state.heel, spec.jib.area * jibShadow);
+  const mainHoist = clamp(controls.mainHoist ?? 1, 0, 1);
+  const jibHoist = clamp(controls.jibHoist ?? 1, 0, 1);
+  const gennHoist = clamp(controls.gennakerHoist ?? 0, 0, 1);
+  const awa = Math.abs(aw.angle);
+  const main = sailForce(aw.awF, aw.awR, controls.mainSheet, spec.main, state.heel, spec.main.area * mainHoist);
+  // The main blankets the jib when sailing almost dead downwind; a set gennaker steals the jib's wind.
+  const jibShadow = (1 - 0.75 * smoothstep(140 * DEG, 170 * DEG, awa)) * (1 - 0.45 * gennHoist);
+  const jib = sailForce(aw.awF, aw.awR, controls.jibSheet, spec.jib, state.heel, spec.jib.area * jibHoist * jibShadow);
+  // Dead downwind the gennaker hides behind the main and collapses.
+  const gennShadow = 1 - 0.6 * smoothstep(150 * DEG, 175 * DEG, awa) * mainHoist;
+  const gennaker = sailForce(aw.awF, aw.awR, controls.gennakerSheet ?? 0.5, spec.gennaker, state.heel, spec.gennaker.area * gennHoist * gennShadow);
 
+  // A reefed or half-lowered main has its centre of effort lower down.
+  const mainCe = spec.main.ceHeight * (0.55 + 0.45 * mainHoist);
   // Hull and rig windage.
   const windage = 0.5 * RHO_AIR * 0.9 * 3.2 * aw.speed;
-  const forward = main.driveForce + jib.driveForce + windage * aw.awF;
-  const side = main.sideForce + jib.sideForce + windage * aw.awR;
-  const heelMoment = main.sideForce * (spec.main.ceHeight + 0.7) + jib.sideForce * (spec.jib.ceHeight + 0.7);
-  const yawMoment = main.sideForce * spec.main.ceX + jib.sideForce * spec.jib.ceX;
-  return { forward, side, heelMoment, yawMoment, main, jib, apparent: { speed: aw.speed, angle: aw.angle } };
+  const forward = main.driveForce + jib.driveForce + gennaker.driveForce + windage * aw.awF;
+  const side = main.sideForce + jib.sideForce + gennaker.sideForce + windage * aw.awR;
+  const heelMoment =
+    main.sideForce * (mainCe + 0.7) + jib.sideForce * (spec.jib.ceHeight + 0.7) + gennaker.sideForce * (spec.gennaker.ceHeight + 0.7);
+  const yawMoment = main.sideForce * spec.main.ceX + jib.sideForce * spec.jib.ceX + gennaker.sideForce * spec.gennaker.ceX;
+  return { forward, side, heelMoment, yawMoment, main, jib, gennaker, apparent: { speed: aw.speed, angle: aw.angle } };
 }
 
 /** Righting arm GZ (m) for a heel angle. Stability fades and vanishes near 125°. */
