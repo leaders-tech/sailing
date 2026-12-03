@@ -5,12 +5,14 @@ Edit this file when the account box, lobby, or room flow changes.
 Copy a test pattern here when you add another multiplayer flow.
 */
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect as baseExpect, test, type Page } from "@playwright/test";
 
 // The headless browser draws WebGL in software, so a smaller window keeps each frame quick.
 test.use({ viewport: { width: 800, height: 500 } });
 
 const PASSWORD = "sailing-pass-1";
+// Several WebGL pages share one CPU in these tests, so give every check more time.
+const expect = baseExpect.configure({ timeout: 30_000 });
 
 async function openGame(page: Page) {
   await page.goto("/");
