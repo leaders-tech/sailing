@@ -1,6 +1,6 @@
 /*
 This file checks that the sailing game page loads, starts, and responds to the keyboard:
-the yacht picker, steering, autopilot, sail furling, the gennaker, the map, and a race against bots.
+the boat shop (guest coins buy a boat), steering, autopilot, sail furling, the gennaker, the map, and a race against bots.
 Edit this file when the start screen, HUD, or game controls change.
 Copy a test pattern here when you add another game mode or screen.
 */
@@ -14,13 +14,25 @@ test("game starts and the boat sails", async ({ page }) => {
   test.setTimeout(240_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // A guest who already won some races: the wallet lives in this browser.
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("windward.wallet.v1")) localStorage.setItem("windward.wallet.v1", JSON.stringify({ coins: 800, owned: ["cruiser25"], selected: "cruiser25" }));
+  });
   await page.goto("/");
   // The 3D engine is a large lazy chunk; the first dev-server load can take a while.
   await expect(page.getByRole("heading", { name: "Windward" })).toBeVisible({ timeout: 45_000 });
-  // Pick a yacht on the start screen.
-  const racer = page.getByRole("button", { name: /Racer 30/ });
-  await racer.click();
-  await expect(racer).toHaveAttribute("aria-pressed", "true");
+  // Boat shop: buy the Racer 30 with guest coins; the catamaran is still too expensive.
+  await page.getByRole("tab", { name: "Boat shop" }).click();
+  await expect(page.getByTestId("coins")).toHaveText("800 coins");
+  await expect(page.getByTestId("boat-cat20").getByRole("button", { name: /Need 400 more coins/ })).toBeDisabled();
+  await page.getByTestId("boat-racer30").getByRole("button", { name: "Buy for 700" }).click();
+  await expect(page.getByTestId("boat-racer30")).toContainText("Your boat");
+  await expect(page.getByTestId("coins")).toHaveText("100 coins");
+  // The purchase is kept in the browser.
+  await page.reload();
+  await page.getByRole("tab", { name: "Boat shop" }).click();
+  await expect(page.getByTestId("boat-racer30")).toContainText("Your boat");
+  await expect(page.getByText("Boat: Racer 30")).toBeVisible();
   await page.getByRole("button", { name: "Set sail" }).click();
 
   await expect(page.getByText("Speed", { exact: true })).toBeVisible();

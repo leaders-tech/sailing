@@ -1,0 +1,43 @@
+/*
+A small side-view drawing of a yacht, made from its numbers in sim/yachts.ts (hull length, freeboard,
+mast height, colours). Used on the boat shop cards. A catamaran shows its second hull behind.
+Edit this file to change how the shop pictures look. Copy it for another small SVG preview.
+*/
+
+import { isCatamaran, type YachtSpec } from "../sim/yachts";
+
+const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
+
+export function BoatPicture({ spec }: { spec: YachtSpec }) {
+  // Everything is drawn in metres, then the viewBox scales it to the card.
+  const w = 20;
+  const h = 20;
+  const scale = Math.min(13 / spec.loa, 15 / (spec.mastHeight + spec.freeboard + 1.5));
+  const L = spec.loa * scale;
+  const bow = 10 + L / 2;
+  const stern = 10 - L / 2;
+  const water = 15.5;
+  const deck = water - spec.freeboard * scale;
+  const keel = water + Math.min(3.5, spec.keelDepth * scale);
+  const mastX = 10 + spec.mastX * scale;
+  const top = deck - spec.mastHeight * scale;
+  const boom = deck - spec.boomHeight * scale;
+  const stay = deck - spec.forestayHeight * scale;
+  const cat = isCatamaran(spec);
+  // Hull outline, shifted by (dx, dy) to draw a catamaran's far hull.
+  const hull = (dx: number, dy: number) =>
+    `M${stern + dx} ${deck + dy} L${bow + dx} ${deck - 0.25 + dy} Q${bow - 0.6 + dx} ${water + 0.5 + dy} ${bow - 2 + dx} ${water + 0.6 + dy} L${stern + 0.3 + dx} ${water + 0.4 + dy} Z`;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="h-full w-full" role="img" aria-label={`${spec.name} drawing`}>
+      <rect x="0" y={water} width={w} height={h - water} fill="#0c4a6e" opacity="0.55" />
+      {cat ? <path d={hull(0.7, -0.35)} fill={hex(spec.hullColor)} opacity="0.55" /> : null}
+      {!cat ? <path d={`M${mastX - 0.25} ${water} L${mastX + 0.25} ${water} L${mastX + 0.1} ${keel} L${mastX - 0.35} ${keel} Z`} fill="#1f2937" /> : null}
+      <path d={hull(0, 0)} fill={hex(spec.hullColor)} stroke="#0f172a" strokeWidth="0.08" />
+      <line x1={stern + 0.3} y1={water - 0.15} x2={bow - 1.6} y2={water - 0.15} stroke={hex(spec.stripeColor)} strokeWidth="0.25" />
+      <line x1={mastX} y1={deck} x2={mastX} y2={top} stroke="#cbd5e1" strokeWidth="0.15" />
+      {/* Mainsail from the mast to the boom end, and the jib from the forestay to the bow. */}
+      <path d={`M${mastX - 0.1} ${top + 0.3} L${mastX - 0.1} ${boom} L${mastX - spec.boomLength * scale} ${boom} Z`} fill="#f8fafc" opacity="0.95" />
+      <path d={`M${mastX + 0.15} ${stay} L${bow - 0.2} ${deck - 0.2} L${bow - spec.jibFoot * scale * 0.95} ${deck - 0.3} Z`} fill="#e2e8f0" opacity="0.95" />
+    </svg>
+  );
+}

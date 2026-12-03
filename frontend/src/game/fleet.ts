@@ -46,7 +46,7 @@ interface Bot {
 }
 
 /** A name tag that always faces the camera and keeps the same size on screen. */
-function makeLabel(text: string, css: string): THREE.Sprite {
+export function makeLabel(text: string, css: string): THREE.Sprite {
   const canvas = document.createElement("canvas");
   canvas.width = 256;
   canvas.height = 64;

@@ -19,7 +19,21 @@ function formatTime(seconds: number) {
 /** Beaufort wind force and its name. */
 function beaufort(kn: number) {
   const limits = [1, 4, 7, 11, 17, 22, 28, 34, 41, 48, 56, 64];
-  const names = ["Calm", "Light air", "Light breeze", "Gentle breeze", "Moderate breeze", "Fresh breeze", "Strong breeze", "Near gale", "Gale", "Strong gale", "Storm", "Violent storm", "Hurricane"];
+  const names = [
+    "Calm",
+    "Light air",
+    "Light breeze",
+    "Gentle breeze",
+    "Moderate breeze",
+    "Fresh breeze",
+    "Strong breeze",
+    "Near gale",
+    "Gale",
+    "Strong gale",
+    "Storm",
+    "Violent storm",
+    "Hurricane",
+  ];
   let f = 0;
   while (f < limits.length && kn >= limits[f]) f++;
   return `Force ${f}: ${names[f]}`;
@@ -205,7 +219,9 @@ function Standings({ rows }: { rows: Telemetry["course"]["standings"] }) {
               <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: r.color }} />
               {r.name}
             </td>
-            <td className="text-right font-mono text-white/60">{r.finished ? formatTime(r.time) : r.leg === "Start" ? "Start" : `${r.leg} · ${fmt(r.distance, 0)} m`}</td>
+            <td className="text-right font-mono text-white/60">
+              {r.finished ? formatTime(r.time) : r.leg === "Start" ? "Start" : `${r.leg} · ${fmt(r.distance, 0)} m`}
+            </td>
           </tr>
         ))}
       </tbody>
@@ -244,7 +260,9 @@ function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => v
         </div>
       ) : (
         <>
-          {c.overEarly ? <div className="mt-1 rounded-lg bg-rose-500/30 px-2 py-1 text-sm font-semibold text-rose-100">Over early! Go back behind the line.</div> : null}
+          {c.overEarly ? (
+            <div className="mt-1 rounded-lg bg-rose-500/30 px-2 py-1 text-sm font-semibold text-rose-100">Over early! Go back behind the line.</div>
+          ) : null}
           <div className="mt-1 text-lg font-semibold">
             {c.nextName}{" "}
             {c.started && c.index < c.total ? (
@@ -253,7 +271,11 @@ function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => v
               </span>
             ) : null}
           </div>
-          {sideText ? <div className="text-xs" style={{ color: roundingColor[c.rounding] }}>{sideText}</div> : null}
+          {sideText ? (
+            <div className="text-xs" style={{ color: roundingColor[c.rounding] }}>
+              {sideText}
+            </div>
+          ) : null}
           <div className="font-mono text-sm tabular-nums text-white/80">
             {fmt(c.distance, 0)} m · bearing {fmt(c.bearingDeg, 0).padStart(3, "0")}°
           </div>
@@ -263,7 +285,14 @@ function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => v
       <div className="mt-1 font-mono text-sm tabular-nums text-white/60">Time {formatTime(Math.max(0, c.elapsed))}</div>
       {c.standings.length > 0 ? <Standings rows={c.standings} /> : null}
       <div className="mt-2 flex flex-wrap gap-2">
-        {c.phase === "countdown" || (c.raceMode && c.phase === "racing") ? (
+        {t.room ? (
+          // In a multiplayer room the host starts the shared race; nobody can stop it alone.
+          t.room.kind === "race" && t.room.host && c.phase !== "countdown" && !(c.raceMode && c.phase === "racing") ? (
+            <button className={`${btn} bg-amber-500/70 hover:bg-amber-500/90`} onClick={() => onAction("startRace")}>
+              {c.finished ? "Start next race (G)" : "Start race for everyone (G)"}
+            </button>
+          ) : null
+        ) : c.phase === "countdown" || (c.raceMode && c.phase === "racing") ? (
           <button className={btn} onClick={() => onAction("stopRace")}>
             Stop race (G)
           </button>
@@ -272,9 +301,11 @@ function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => v
             {c.finished ? "Race again (G)" : "Race the bots (G)"}
           </button>
         )}
-        <button className={btn} onClick={() => onAction("resetCourse")}>
-          New course here (Shift+R)
-        </button>
+        {t.room ? null : (
+          <button className={btn} onClick={() => onAction("resetCourse")}>
+            New course here (Shift+R)
+          </button>
+        )}
       </div>
     </div>
   );
@@ -315,7 +346,10 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
       <CoursePanel t={t} onAction={onAction} />
 
       {t.message ? (
-        <div className="absolute left-1/2 top-16 -translate-x-1/2 rounded-full bg-sky-500/80 px-5 py-2 text-center text-sm font-semibold shadow-lg" data-testid="game-message">
+        <div
+          className="absolute left-1/2 top-16 -translate-x-1/2 rounded-full bg-sky-500/80 px-5 py-2 text-center text-sm font-semibold shadow-lg"
+          data-testid="game-message"
+        >
           {t.message}
         </div>
       ) : null}
@@ -424,6 +458,12 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
         <button className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70" onClick={onToggleHelp}>
           Controls (H)
         </button>
+        <button
+          className="pointer-events-auto rounded-full bg-slate-950/55 px-3 py-1.5 backdrop-blur-md hover:bg-slate-900/70"
+          onClick={() => onAction("menu")}
+        >
+          Menu
+        </button>
         <span className="rounded-full bg-slate-950/40 px-3 py-1.5 font-mono text-white/50">{Math.round(t.fps)} fps</span>
       </div>
 
@@ -478,8 +518,8 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
         <p className="mt-3 text-xs leading-relaxed text-white/60">
           Sailing tip: you cannot sail closer than about 40° to the wind (the red zone on the compass). To go upwind, zig-zag: tack by turning the bow through
           the wind. A sail works best when trimmed just past the point where its front edge stops flapping. Racing: go around each mark keeping it on the side
-          its flag shows (red = mark on your left / port, green = on your right / starboard). Just touching a mark does not count. In strong wind, reef
-          the main (1) and furl the jib (2) before the boat heels too far.
+          its flag shows (red = mark on your left / port, green = on your right / starboard). Just touching a mark does not count. In strong wind, reef the main
+          (1) and furl the jib (2) before the boat heels too far.
         </p>
         <button className="mt-4 rounded-full bg-sky-400 px-4 py-1.5 text-sm font-semibold text-slate-950" onClick={onClose}>
           Close (H)

@@ -38,6 +38,7 @@ function renderApp(path: string, user: User | null, logout = vi.fn()) {
           user,
           loading: false,
           login: vi.fn(),
+          signup: vi.fn(),
           logout,
         }}
       >

@@ -35,5 +35,12 @@ export type ApiFail = {
 
 export type ApiResponse<T> = ApiOk<T> | ApiFail;
 
+/** Coins and boats of one player (stored on the server for accounts, in the browser for guests). */
+export type Wallet = {
+  coins: number;
+  owned: string[];
+  selected: string;
+};
+
 export type WsMessage =
   { type: "ws.ready"; user_id: number; connections: number } | { type: "pong" } | { type: "notes.changed"; note?: Note; note_id?: number };
