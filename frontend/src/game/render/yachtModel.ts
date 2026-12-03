@@ -60,14 +60,15 @@ const DECK_COLUMNS: [number, DeckLevel][] = [
     .map(([u, l]) => [-u, l] as [number, DeckLevel]),
 ];
 
-function buildHull(spec: YachtSpec): THREE.BufferGeometry {
+function buildHull(spec: YachtSpec, hullColor?: number): THREE.BufferGeometry {
   const shape = hullShape(spec);
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
   const cols = SECTION_POINTS * 2 + 1;
-  const white = new THREE.Color(0.86, 0.86, 0.84); // a touch below pure white, so the sun can still shade it
-  const stripe = new THREE.Color(0.05, 0.13, 0.3);
+  // Kept a touch below pure white, so the sun can still shade a white hull.
+  const white = new THREE.Color(hullColor ?? spec.hullColor);
+  const stripe = new THREE.Color(spec.stripeColor);
   const antifoul = new THREE.Color(0.12, 0.14, 0.2);
   const colourAt = (s: number, y: number) => {
     if (y > 0.08 && y < 0.14) return stripe;
@@ -296,7 +297,8 @@ export class YachtModel {
   private deckY: number;
   private disposables: { dispose(): void }[] = [];
 
-  constructor(spec: YachtSpec) {
+  /** `hullColor` paints this boat differently from the spec (used for the race bots). */
+  constructor(spec: YachtSpec, hullColor?: number) {
     this.spec = spec;
     const shape = hullShape(spec);
     const deckAtMast = shape.sheer(0.5 - spec.mastX / spec.loa);
@@ -341,7 +343,7 @@ export class YachtModel {
       return m;
     };
 
-    add(buildHull(spec), hullMat);
+    add(buildHull(spec, hullColor), hullMat);
     add(buildDeck(spec), deckMat);
 
     // Cabin with windows.

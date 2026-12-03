@@ -25,7 +25,7 @@ export function hullShape(spec: YachtSpec): HullShape {
       return b * (1 - 0.2 * t * t);
     },
     sheer: (s) => spec.freeboard + 0.28 * Math.pow(1 - s, 2.2) - 0.04 * s,
-    bottom: (s) => -0.06 - 0.42 * Math.pow(Math.sin(Math.PI * (0.06 + 0.86 * s)), 0.8) + (s > 0.93 ? (s - 0.93) * 1.5 : 0),
+    bottom: (s) => -0.06 - (spec.hullDepth ?? 0.42) * Math.pow(Math.sin(Math.PI * (0.06 + 0.86 * s)), 0.8) + (s > 0.93 ? (s - 0.93) * 1.5 : 0),
     z: (s) => -spec.loa / 2 + s * spec.loa,
   };
 }
