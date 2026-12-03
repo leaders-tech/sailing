@@ -576,6 +576,7 @@ export class YachtModel {
       awa: input.apparentAngle,
       aws: input.apparentSpeed,
       state: input.gennaker.state,
+      angle: input.gennaker.angle,
       time: input.time,
       dt,
     });
