@@ -73,7 +73,9 @@ function buildHull(spec: YachtSpec, hullColor?: number): THREE.BufferGeometry {
   const colourAt = (s: number, y: number) => {
     if (y > 0.08 && y < 0.14) return stripe;
     if (y < 0.06) return antifoul;
-    return y < shape.sheer(s) - 0.12 ? white : stripe;
+    // The hull has only a few points up each side, so a deck-edge stripe would smear down the
+    // whole topside. Keep the topsides one colour; the stripe sits at the waterline (boot top).
+    return white;
   };
   const sectionXY = (s: number, j: number) => {
     const side = j < SECTION_POINTS ? 1 : -1;
