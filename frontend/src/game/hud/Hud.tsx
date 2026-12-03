@@ -116,6 +116,12 @@ function WindCompass({ t }: { t: Telemetry }) {
         })()}
         fill="rgba(244,63,94,0.16)"
       />
+      {t.autopilot.engaged ? (
+        <g transform={`rotate(${t.autopilot.targetDeg - t.headingDeg})`}>
+          <path d="M0 -104 L -7 -88 L 7 -88 Z" fill="#4ade80" />
+          <line x1="0" y1="-86" x2="0" y2="-40" stroke="#4ade80" strokeWidth="1.5" strokeDasharray="3 4" opacity="0.8" />
+        </g>
+      ) : null}
       {arrow(markRel, "#fb923c", 10, 4)}
       {arrow(t.twaDeg, "#38bdf8", 34, 5)}
       {arrow(t.awaDeg, "#facc15", 24, 3.5)}
@@ -198,6 +204,23 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
             Motor {t.motorOn ? `${Math.round(t.throttle * 100)}%` : "off"} (M)
           </button>
         </div>
+        <div className="flex items-center gap-2 text-xs">
+          <button
+            className={`pointer-events-auto rounded-full px-3 py-1 ${t.autopilot.engaged ? "bg-green-500/80" : "bg-white/10 hover:bg-white/20"}`}
+            onClick={() => onAction("autopilot")}
+          >
+            Autopilot {t.autopilot.engaged ? `${fmt(t.autopilot.targetDeg, 0).padStart(3, "0")}°` : "off"} (K)
+          </button>
+          {t.autopilot.engaged ? (
+            <span className="flex gap-1">
+              {[-10, -1, 1, 10].map((d) => (
+                <button key={d} className="pointer-events-auto rounded-full bg-white/10 px-2 py-1 hover:bg-white/20" onClick={() => onAction(`autopilot:${d}`)}>
+                  {d > 0 ? `+${d}` : d}
+                </button>
+              ))}
+            </span>
+          ) : null}
+        </div>
         <div className="text-xs text-white/60">
           Rudder {fmt(Math.abs(t.rudderDeg), 0)}° {t.rudderDeg > 0.5 ? "→" : t.rudderDeg < -0.5 ? "←" : ""}
         </div>
@@ -210,6 +233,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
           <span className="text-sky-300">● true wind</span>
           <span className="text-yellow-300">● apparent</span>
           <span className="text-orange-400">● next mark</span>
+          {t.autopilot.engaged ? <span className="text-green-400">▲ autopilot</span> : null}
         </div>
       </div>
 
@@ -250,6 +274,8 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
     ["W / S", "Mainsheet: trim in / ease out"],
     ["↑ / ↓", "Jib sheet: trim in / ease out"],
     ["T", "Auto-trim sails on / off"],
+    ["K", "Autopilot: hold this heading / off (steering also turns it off)"],
+    [",  /  .", "Autopilot course −1° / +1° (Shift: 10°)"],
     ["M", "Motor on / off · E / Q throttle · X idle"],
     ["C", "Camera: chase / orbit / helm (first person)"],
     ["Mouse drag · wheel", "Look around · zoom"],
