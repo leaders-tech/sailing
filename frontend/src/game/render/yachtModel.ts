@@ -9,7 +9,7 @@ Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the
 
 import * as THREE from "three";
 import type { SailResult } from "../sim/boat";
-import { GennakerCloth } from "./gennakerCloth";
+import { GennakerCloth, type GennakerGeometry } from "./gennakerCloth";
 import { makeTranslucent } from "./translucent";
 import { hullShape, sectionPoint, type HullShape } from "../sim/hull";
 import { clamp, DEG, smoothstep } from "../sim/math";
@@ -280,6 +280,20 @@ export interface YachtVisualInput {
   dt: number;
 }
 
+/** Where the gennaker lives on a yacht: hatch, bowsprit tip, halyard, sheet blocks, and sail size. */
+export function gennakerGeometry(spec: YachtSpec): GennakerGeometry {
+  const shape = hullShape(spec);
+  const deckAtMast = shape.sheer(0.5 - spec.mastX / spec.loa);
+  return {
+    hatch: new THREE.Vector3(0, shape.sheer(0.04) + 0.05, shape.z(0.05)),
+    bowspritEnd: new THREE.Vector3(0, shape.sheer(0) + 0.02, -spec.loa / 2 - spec.bowspritLength),
+    head: new THREE.Vector3(0, deckAtMast + spec.forestayHeight + 0.5, -spec.mastX - 0.12),
+    sheetBlock: new THREE.Vector3(spec.beam * 0.47, shape.sheer(0.85) + 0.1, shape.z(0.85)),
+    luff: spec.gennakerLuff,
+    foot: spec.gennakerFoot,
+  };
+}
+
 export class YachtModel {
   group = new THREE.Group();
   spec: YachtSpec;
@@ -491,14 +505,7 @@ export class YachtModel {
     const hatchPos = new THREE.Vector3(0, shape.sheer(0.04) + 0.05, shape.z(0.05));
     const hatchRing = add(new THREE.CylinderGeometry(0.12, 0.12, 0.03, 16), hatchMat);
     hatchRing.position.copy(hatchPos).add(new THREE.Vector3(0, -0.01, 0));
-    this.gennaker = new GennakerCloth({
-      hatch: hatchPos,
-      bowspritEnd: new THREE.Vector3(0, shape.sheer(0) + 0.02, -spec.loa / 2 - spec.bowspritLength),
-      head: new THREE.Vector3(0, deckAtMast + spec.forestayHeight + 0.5, mastZ - 0.12),
-      sheetBlock: new THREE.Vector3(spec.beam * 0.47, shape.sheer(0.85) + 0.1, shape.z(0.85)),
-      luff: spec.gennakerLuff,
-      foot: spec.gennakerFoot,
-    });
+    this.gennaker = new GennakerCloth(gennakerGeometry(spec));
     this.group.add(this.gennaker.mesh, this.gennaker.bowsprit, this.gennaker.sheetLine);
   }
 
