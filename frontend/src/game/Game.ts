@@ -13,6 +13,7 @@ import { MarkBuoys } from "./render/marks";
 import { Ocean } from "./render/ocean";
 import { Spray } from "./render/spray";
 import { YachtModel } from "./render/yachtModel";
+import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullShape, type HullShape } from "./sim/hull";
 import { apparentWind, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
@@ -42,6 +43,7 @@ export interface Telemetry {
   mainAoaDeg: number;
   jibAoaDeg: number;
   autoTrim: boolean;
+  autopilot: { engaged: boolean; targetDeg: number };
   motorOn: boolean;
   throttle: number;
   camera: CameraMode;
@@ -74,6 +76,7 @@ export class Game {
   private controls: BoatControls = { rudder: 0, mainSheet: 0.35, jibSheet: 0.35, throttle: 0, motorOn: false };
   private forces: SailForces | null = null;
   private autoTrim = true;
+  private autopilot = new Autopilot();
   private paused = false;
   private time = 0;
   private accumulator = 0;
@@ -150,6 +153,18 @@ export class Game {
     this.autoTrim = !this.autoTrim;
   }
 
+  /** Lock the current heading, or hand the helm back to the player. */
+  toggleAutopilot() {
+    if (this.autopilot.engaged) this.autopilot.disengage();
+    else this.autopilot.engage(this.boat.heading);
+  }
+
+  /** Move the autopilot course by `deltaDeg` (engages it on the current heading first if needed). */
+  nudgeAutopilot(deltaDeg: number) {
+    if (!this.autopilot.engaged) this.autopilot.engage(this.boat.heading);
+    this.autopilot.nudge(deltaDeg);
+  }
+
   togglePause() {
     this.paused = !this.paused;
   }
@@ -224,14 +239,27 @@ export class Game {
     if (inp.wasPressed("KeyR") && inp.isDown("ShiftLeft", "ShiftRight")) this.resetCourse();
     if (this.paused) return;
 
+    // Autopilot: K locks the heading, , and . move the course 1° (Shift: 10°).
+    const shift = inp.isDown("ShiftLeft", "ShiftRight");
+    if (inp.wasPressed("KeyK")) this.toggleAutopilot();
+    if (inp.wasPressed("Comma")) this.nudgeAutopilot(shift ? -10 : -1);
+    if (inp.wasPressed("Period")) this.nudgeAutopilot(shift ? 10 : 1);
+
     // Tiller: hold to turn, release and it slowly centres. Shift = fine control.
-    const fine = inp.isDown("ShiftLeft", "ShiftRight") ? 0.35 : 1;
+    // Steering by hand always takes the helm back from the autopilot.
+    const fine = shift ? 0.35 : 1;
     const turnRate = 0.9 * fine;
     const maxRudder = 35 * DEG;
-    if (inp.isDown("KeyA", "ArrowLeft")) c.rudder = Math.max(-maxRudder, c.rudder - turnRate * dt);
-    else if (inp.isDown("KeyD", "ArrowRight")) c.rudder = Math.min(maxRudder, c.rudder + turnRate * dt);
-    else c.rudder = approach(c.rudder, 0, 0.5 * dt);
-    if (inp.isDown("Space")) c.rudder = approach(c.rudder, 0, 3 * dt);
+    const steerLeft = inp.isDown("KeyA", "ArrowLeft");
+    const steerRight = inp.isDown("KeyD", "ArrowRight");
+    if ((steerLeft || steerRight) && this.autopilot.engaged) this.autopilot.disengage();
+    if (steerLeft) c.rudder = Math.max(-maxRudder, c.rudder - turnRate * dt);
+    else if (steerRight) c.rudder = Math.min(maxRudder, c.rudder + turnRate * dt);
+    else if (!this.autopilot.engaged) c.rudder = approach(c.rudder, 0, 0.5 * dt);
+    if (inp.isDown("Space")) {
+      this.autopilot.disengage();
+      c.rudder = approach(c.rudder, 0, 3 * dt);
+    }
 
     // Sheets. Touching a sheet turns auto-trim off for that moment.
     const sheetRate = 0.32 * fine;
@@ -307,6 +335,9 @@ export class Game {
 
     this.accumulator += dt;
     while (this.accumulator >= PHYSICS_DT) {
+      if (this.autopilot.engaged) {
+        this.controls.rudder = this.autopilot.steer(b.heading, b.yawRate, Math.hypot(b.u, b.v), this.controls.rudder, PHYSICS_DT);
+      }
       this.forces = stepBoat(this.spec, b, this.controls, this.windNow.fromDir, this.windNow.speed, PHYSICS_DT, { waveForce });
       this.accumulator -= PHYSICS_DT;
     }
@@ -459,6 +490,7 @@ export class Game {
       mainAoaDeg: (f?.main.aoa ?? 0) / DEG,
       jibAoaDeg: (f?.jib.aoa ?? 0) / DEG,
       autoTrim: this.autoTrim,
+      autopilot: { engaged: this.autopilot.engaged, targetDeg: wrap360(this.autopilot.target / DEG) },
       motorOn: this.controls.motorOn,
       throttle: this.controls.throttle,
       camera: this.rig.mode,
@@ -484,6 +516,7 @@ export class Game {
     if (this.controls.motorOn) return "Motor on: E / Q throttle, X to idle, M to stop the engine.";
     if (Math.abs(twa) < 32 * DEG && speed < 1.2) return "In irons: the bow points into the wind. Steer away with A / D until the sails fill.";
     if (Math.abs(b.heel) > 32 * DEG) return "Heeling hard: ease the mainsheet (S) or steer a little toward the wind.";
+    if (this.autopilot.engaged) return "Autopilot holds the course. , / . move it 1° (Shift: 10°). Steer or press K to take the helm.";
     if (this.autoTrim) return "Auto-trim is on. Steer with A / D. Press T to trim the sails yourself.";
     if (main === "luffing" || jib === "luffing")
       return `The ${main === "luffing" ? "mainsail" : "jib"} is flapping: trim in (${main === "luffing" ? "W" : "↑"}).`;
