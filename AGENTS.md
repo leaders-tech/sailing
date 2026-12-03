@@ -12,13 +12,14 @@
 ## Current ownership
 
 - User application: **Windward**, a browser sailing simulator (English UI, keyboard + mouse).
-  - `frontend/src/game/sim/` — pure TypeScript physics (sails, keel, rudder, hull, heel, motor), hull shape (`hull.ts`), column-based hull buoyancy for heave/pitch/wave roll (`buoyancy.ts`), wind, 16-wave random sea (`waves.ts`), course logic, yacht specs. No three.js imports here, so a future multiplayer server can reuse it.
-  - `frontend/src/game/render/` — three.js ocean shader (ripple detail texture from `waterDetail.ts`, lingering whitecaps), GPU wake foam (centre strip, side lines, bow foam), spray, sky/lighting, procedural yacht model with closed hull and recessed cockpit, race marks.
-  - `frontend/src/game/Game.ts`, `cameraRig.ts`, `input.ts`, `hud/Hud.tsx`, `frontend/src/pages/SailingPage.tsx` — game loop, key bindings, cameras, HUD. The game is the `/` route.
-  - Tests: `frontend/src/game/sim/boat.test.ts`, `buoyancy.test.ts`, `waves.test.ts`, `frontend/tests/e2e/game.spec.ts`.
+  - `frontend/src/game/sim/` — pure TypeScript physics (sails with per-sail hoist/furl fraction, asymmetric gennaker, keel, rudder with heel ventilation, hull, heel, motor), hull shape (`hull.ts`), column-based hull buoyancy for heave/pitch/wave roll with free fall off crests (`buoyancy.ts`), heading-hold PID autopilot (`autopilot.ts`), gusty wind up to a 60 kn storm (`wind.ts`), 16-wave random sea with storm sea states (`waves.ts`), race rules (`course.ts`: start line, countdown, over-early, rounding marks on the correct side, finish line, splits; windward-leeward and map-built courses), yacht specs. No three.js imports here, so a future multiplayer server can reuse it.
+  - `frontend/src/game/render/` — three.js ocean shader (ripple detail texture from `waterDetail.ts`, lingering whitecaps, storm crest curl, breaking foam and streaks), GPU wake foam (centre strip, side lines, bow foam), spray and storm spindrift, sky/lighting, procedural yacht model with closed hull and recessed cockpit, main that lowers/reefs in folds, roller-furling jib, cloth gennaker with retractable bowsprit (`gennakerCloth.ts`), race marks with start pins and a beacon over the next target (`marks.ts`).
+  - `frontend/src/game/Game.ts`, `cameraRig.ts`, `input.ts`, `hud/Hud.tsx`, `hud/MapPanel.tsx`, `frontend/src/pages/SailingPage.tsx` — game loop, key bindings, cameras (chase/orbit drag is inverted on both axes on purpose), HUD (instruments, Beaufort force, sail bars with hoist state, autopilot, course/race panel, compass with mark bearing and autopilot target), map (track, wind arrows, marks, place your own marks). The game is the `/` route.
+  - Key map: A/D steer, W/S main, ↑/↓ jib, R/F gennaker sheet, 1/2/3 main/jib/gennaker hoist, T auto-trim, K autopilot, `,`/`.` autopilot course, M motor, N or Tab map, G race, Shift+R new course, [ ] wind direction, -/= wind speed (Shift: ×5), C camera, H help, P pause.
+  - Tests: `frontend/src/game/sim/boat.test.ts`, `buoyancy.test.ts`, `waves.test.ts`, `autopilot.test.ts`, `course.test.ts`, `frontend/tests/e2e/game.spec.ts`.
   - In dev builds the running game is available as `window.__windward` for browser checks (camera, boat state).
 - Remaining template: login/admin accounts, notes, dashboard/admin pages (moved under `/account`), WebSocket demo, backend, migrations, and PWA icons. The backend and WebSocket are planned to become the multiplayer server; accounts may stay for player profiles.
-- Roadmap the user agreed on: bot races → multiplayer on tlfpaas → more yachts and walking on deck → world map, marinas, autopilot, time compression → breakdowns and missions.
+- Roadmap the user agreed on: bot races → multiplayer on tlfpaas → more yachts and walking on deck → world map, marinas, time compression → breakdowns and missions. Done so far: autopilot, area map with own marks, race mode, storm weather, gennaker and sail handling.
 
 ## Working defaults
 
