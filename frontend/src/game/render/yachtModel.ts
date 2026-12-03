@@ -2,7 +2,8 @@
 Procedural 3D yacht: hull, deck, cabin, keel, rudder, rig, and sails whose shape follows
 the physics (sail angle, fullness, luffing flutter, boom swing on gybes). The main lowers onto the
 boom in folds, the jib rolls up around the forestay, and the gennaker is a cloth (gennakerCloth.ts).
-Edit this file to change how the boat looks. Boat size comes from sim/yachts.ts.
+A catamaran gets two hulls, beams, a trampoline, daggerboards and twin rudders instead of the
+cabin, cockpit and keel. Edit this file to change how the boat looks. Boat size comes from sim/yachts.ts.
 
 Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the waterline.
 */
@@ -11,9 +12,9 @@ import * as THREE from "three";
 import type { SailResult } from "../sim/boat";
 import { GennakerCloth, type GennakerGeometry } from "./gennakerCloth";
 import { makeTranslucent } from "./translucent";
-import { hullShape, sectionPoint, type HullShape } from "../sim/hull";
+import { hullOffsets, hullShape, sectionPoint, type HullShape } from "../sim/hull";
 import { clamp, DEG, smoothstep } from "../sim/math";
-import type { YachtSpec } from "../sim/yachts";
+import { isCatamaran, type YachtSpec } from "../sim/yachts";
 
 const HULL_STATIONS = 48;
 const SECTION_POINTS = 12;
@@ -133,7 +134,7 @@ function buildHull(spec: YachtSpec, hullColor?: number): THREE.BufferGeometry {
  * with coamings, seats and a floor. Built from rows (stations) and columns (side fractions);
  * repeated rows/columns form the vertical walls, so there are no gaps or overlapping boxes.
  */
-function buildDeck(spec: YachtSpec): THREE.BufferGeometry {
+function buildDeck(spec: YachtSpec, cockpit = true): THREE.BufferGeometry {
   const shape = hullShape(spec);
   const levelColour: Record<DeckLevel | "wall", THREE.Color> = {
     deck: new THREE.Color(0xd9d4c7),
@@ -146,7 +147,8 @@ function buildDeck(spec: YachtSpec): THREE.BufferGeometry {
   const rows: { s: number; inside: boolean }[] = [];
   for (let i = 0; i <= HULL_STATIONS; i++) {
     const s = i / HULL_STATIONS;
-    if (i === COCKPIT_FIRST) rows.push({ s, inside: false }, { s, inside: true });
+    if (!cockpit) rows.push({ s, inside: false });
+    else if (i === COCKPIT_FIRST) rows.push({ s, inside: false }, { s, inside: true });
     else if (i === COCKPIT_LAST) rows.push({ s, inside: true }, { s, inside: false });
     else rows.push({ s, inside: i > COCKPIT_FIRST && i < COCKPIT_LAST });
   }
@@ -285,7 +287,8 @@ export function gennakerGeometry(spec: YachtSpec): GennakerGeometry {
   const shape = hullShape(spec);
   const deckAtMast = shape.sheer(0.5 - spec.mastX / spec.loa);
   return {
-    hatch: new THREE.Vector3(0, shape.sheer(0.04) + 0.05, shape.z(0.05)),
+    // A catamaran launches it from a chute on the trampoline, just behind the front beam.
+    hatch: isCatamaran(spec) ? new THREE.Vector3(0, deckAtMast + 0.05, -spec.mastX + 0.45) : new THREE.Vector3(0, shape.sheer(0.04) + 0.05, shape.z(0.05)),
     bowspritEnd: new THREE.Vector3(0, shape.sheer(0) + 0.02, -spec.loa / 2 - spec.bowspritLength),
     head: new THREE.Vector3(0, deckAtMast + spec.forestayHeight + 0.5, -spec.mastX - 0.12),
     sheetBlock: new THREE.Vector3(spec.beam * 0.47, shape.sheer(0.85) + 0.1, shape.z(0.85)),
@@ -298,7 +301,7 @@ export class YachtModel {
   group = new THREE.Group();
   spec: YachtSpec;
   private boomPivot = new THREE.Group();
-  private rudderPivot = new THREE.Group();
+  private rudderPivots: THREE.Group[] = [];
   private windex = new THREE.Group();
   private main: SailMesh;
   private jib: SailMesh;
@@ -319,6 +322,7 @@ export class YachtModel {
     const shape = hullShape(spec);
     const deckAtMast = shape.sheer(0.5 - spec.mastX / spec.loa);
     this.deckY = deckAtMast;
+    const cat = isCatamaran(spec);
     const mastZ = -spec.mastX;
 
     // Gelcoat: a glossy clear layer over the paint gives the hull sharp sun and sky reflections.
@@ -359,51 +363,57 @@ export class YachtModel {
       return m;
     };
 
-    add(buildHull(spec, hullColor), hullMat);
-    add(buildDeck(spec), deckMat);
+    if (cat) {
+      this.buildCatamaranBody(spec, add, hullMat, deckMat, darkMat, metalMat, hullColor);
+    } else {
+      add(buildHull(spec, hullColor), hullMat);
+      add(buildDeck(spec), deckMat);
 
-    // Cabin with windows.
-    const cabinLen = spec.loa * 0.34;
-    const cabinZ = -spec.loa * 0.02;
-    const cabinMat = new THREE.MeshPhysicalMaterial({ color: 0xdcdcd6, roughness: 0.45, clearcoat: 0.6, clearcoatRoughness: 0.15 });
-    const nonSkidMat = new THREE.MeshStandardMaterial({ color: 0xb9b3a4, roughness: 0.95 });
-    this.disposables.push(cabinMat, nonSkidMat);
-    // Tall enough to sink into the cambered deck everywhere, so no gap shows at its base.
-    const cabin = add(new THREE.BoxGeometry(spec.beam * 0.58, 0.52, cabinLen), cabinMat);
-    cabin.position.set(0, shape.sheer(0.5) + 0.15, cabinZ);
-    const cabinTop = add(new THREE.BoxGeometry(spec.beam * 0.52, 0.05, cabinLen * 0.96), nonSkidMat);
-    for (const side of [-1, 1]) {
-      const rail = add(new THREE.BoxGeometry(0.04, 0.05, cabinLen * 0.7), teakMat);
-      rail.position.set(side * spec.beam * 0.2, shape.sheer(0.5) + 0.48, cabinZ);
-      // Winches on the cockpit coamings.
-      const ws = (COCKPIT_FIRST + 2) / HULL_STATIONS;
-      const winch = add(new THREE.CylinderGeometry(0.09, 0.11, 0.18, 14), metalMat);
-      winch.position.set(side * shape.halfBeam(ws) * 0.995 * (COAMING_OUT + COAMING_IN) * 0.5, deckLevelY(shape, ws, 0.7, "coaming") + 0.09, shape.z(ws));
+      // Cabin with windows.
+      const cabinLen = spec.loa * 0.34;
+      const cabinZ = -spec.loa * 0.02;
+      const cabinMat = new THREE.MeshPhysicalMaterial({ color: 0xdcdcd6, roughness: 0.45, clearcoat: 0.6, clearcoatRoughness: 0.15 });
+      const nonSkidMat = new THREE.MeshStandardMaterial({ color: 0xb9b3a4, roughness: 0.95 });
+      this.disposables.push(cabinMat, nonSkidMat);
+      // Tall enough to sink into the cambered deck everywhere, so no gap shows at its base.
+      const cabin = add(new THREE.BoxGeometry(spec.beam * 0.58, 0.52, cabinLen), cabinMat);
+      cabin.position.set(0, shape.sheer(0.5) + 0.15, cabinZ);
+      const cabinTop = add(new THREE.BoxGeometry(spec.beam * 0.52, 0.05, cabinLen * 0.96), nonSkidMat);
+      for (const side of [-1, 1]) {
+        const rail = add(new THREE.BoxGeometry(0.04, 0.05, cabinLen * 0.7), teakMat);
+        rail.position.set(side * spec.beam * 0.2, shape.sheer(0.5) + 0.48, cabinZ);
+        // Winches on the cockpit coamings.
+        const ws = (COCKPIT_FIRST + 2) / HULL_STATIONS;
+        const winch = add(new THREE.CylinderGeometry(0.09, 0.11, 0.18, 14), metalMat);
+        winch.position.set(side * shape.halfBeam(ws) * 0.995 * (COAMING_OUT + COAMING_IN) * 0.5, deckLevelY(shape, ws, 0.7, "coaming") + 0.09, shape.z(ws));
+      }
+      cabinTop.position.set(0, shape.sheer(0.5) + 0.43, cabinZ);
+      for (const side of [-1, 1]) {
+        const win = add(new THREE.BoxGeometry(0.02, 0.14, cabinLen * 0.5), glassMat);
+        win.position.set(side * spec.beam * 0.291, shape.sheer(0.5) + 0.25, cabinZ);
+      }
+      // Hatch and companionway.
+      const hatch = add(new THREE.BoxGeometry(0.6, 0.05, 0.6), glassMat);
+      hatch.position.set(0, shape.sheer(0.5) + 0.47, cabinZ - cabinLen * 0.25);
+
+      // Keel with bulb.
+      const keel = add(new THREE.BoxGeometry(0.12, spec.keelDepth, 0.95), darkMat);
+      keel.position.set(0, -spec.keelDepth / 2 - 0.2, 0.15);
+      const bulb = add(new THREE.CapsuleGeometry(0.16, 0.9, 4, 10), darkMat);
+      bulb.rotation.x = Math.PI / 2;
+      bulb.position.set(0, -spec.keelDepth - 0.18, 0.2);
+
+      // Rudder and tiller.
+      const rudderPivot = new THREE.Group();
+      rudderPivot.position.set(0, 0, -spec.rudderX);
+      this.group.add(rudderPivot);
+      this.rudderPivots.push(rudderPivot);
+      const rudder = add(new THREE.BoxGeometry(0.06, 1.1, 0.42), darkMat, rudderPivot);
+      rudder.position.set(0, -0.5, 0.15);
+      const tiller = add(new THREE.CylinderGeometry(0.025, 0.03, 1.3, 8), teakMat, rudderPivot);
+      tiller.rotation.x = Math.PI / 2 - 0.12;
+      tiller.position.set(0, spec.freeboard + 0.12, -0.6);
     }
-    cabinTop.position.set(0, shape.sheer(0.5) + 0.43, cabinZ);
-    for (const side of [-1, 1]) {
-      const win = add(new THREE.BoxGeometry(0.02, 0.14, cabinLen * 0.5), glassMat);
-      win.position.set(side * spec.beam * 0.291, shape.sheer(0.5) + 0.25, cabinZ);
-    }
-    // Hatch and companionway.
-    const hatch = add(new THREE.BoxGeometry(0.6, 0.05, 0.6), glassMat);
-    hatch.position.set(0, shape.sheer(0.5) + 0.47, cabinZ - cabinLen * 0.25);
-
-    // Keel with bulb.
-    const keel = add(new THREE.BoxGeometry(0.12, spec.keelDepth, 0.95), darkMat);
-    keel.position.set(0, -spec.keelDepth / 2 - 0.2, 0.15);
-    const bulb = add(new THREE.CapsuleGeometry(0.16, 0.9, 4, 10), darkMat);
-    bulb.rotation.x = Math.PI / 2;
-    bulb.position.set(0, -spec.keelDepth - 0.18, 0.2);
-
-    // Rudder and tiller.
-    this.rudderPivot.position.set(0, 0, -spec.rudderX);
-    this.group.add(this.rudderPivot);
-    const rudder = add(new THREE.BoxGeometry(0.06, 1.1, 0.42), darkMat, this.rudderPivot);
-    rudder.position.set(0, -0.5, 0.15);
-    const tiller = add(new THREE.CylinderGeometry(0.025, 0.03, 1.3, 8), teakMat, this.rudderPivot);
-    tiller.rotation.x = Math.PI / 2 - 0.12;
-    tiller.position.set(0, spec.freeboard + 0.12, -0.6);
 
     // Mast, spreaders, rigging.
     const mast = add(new THREE.CylinderGeometry(0.05, 0.07, spec.mastHeight, 12), metalMat);
@@ -418,8 +428,13 @@ export class YachtModel {
     const bow = new THREE.Vector3(0, shape.sheer(0.01), -spec.loa / 2 + 0.08);
     const stern = new THREE.Vector3(0, shape.sheer(1), spec.loa / 2 - 0.05);
     const pushLine = (a: THREE.Vector3, b: THREE.Vector3) => rig.push(a.x, a.y, a.z, b.x, b.y, b.z);
-    pushLine(stayTop, bow);
-    pushLine(top, stern);
+    if (cat) {
+      // Forestay to a bridle that runs to both bows.
+      const bridle = this.jibTack();
+      pushLine(stayTop, bridle);
+      for (const off of hullOffsets(spec)) pushLine(bridle, new THREE.Vector3(off, shape.sheer(0.01), -spec.loa / 2 + 0.08));
+    } else pushLine(stayTop, bow);
+    if (!cat) pushLine(top, stern);
     for (const side of [-1, 1]) {
       const chain = new THREE.Vector3(side * spec.beam * 0.46, shape.sheer(0.55), mastZ + 0.25);
       const spr = new THREE.Vector3(side * 0.65, deckAtMast + spec.mastHeight * 0.55, mastZ);
@@ -427,10 +442,10 @@ export class YachtModel {
       pushLine(spr, top);
       pushLine(chain, new THREE.Vector3(0, deckAtMast + spec.mastHeight * 0.55, mastZ));
     }
-    // Lifelines on stanchions.
+    // Lifelines on stanchions (monohulls only).
     const stanchionGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.6, 6);
     this.disposables.push(stanchionGeo);
-    for (const side of [-1, 1]) {
+    for (const side of cat ? [] : [-1, 1]) {
       let prev: THREE.Vector3 | null = null;
       for (const s of [0.12, 0.3, 0.48, 0.66, 0.84, 0.98]) {
         const x = side * shape.halfBeam(s) * 0.93;
@@ -455,9 +470,11 @@ export class YachtModel {
     this.group.add(rigLines);
 
     // Pulpit at the bow.
-    const pulpit = add(new THREE.TorusGeometry(0.28, 0.014, 6, 16, Math.PI), metalMat);
-    pulpit.rotation.x = -Math.PI / 2;
-    pulpit.position.set(0, shape.sheer(0.03) + 0.55, shape.z(0.05));
+    if (!cat) {
+      const pulpit = add(new THREE.TorusGeometry(0.28, 0.014, 6, 16, Math.PI), metalMat);
+      pulpit.rotation.x = -Math.PI / 2;
+      pulpit.position.set(0, shape.sheer(0.03) + 0.55, shape.z(0.05));
+    }
 
     // Boom.
     this.boomPivot.position.set(0, deckAtMast + spec.boomHeight, mastZ);
@@ -503,14 +520,73 @@ export class YachtModel {
     const hatchMat = new THREE.MeshStandardMaterial({ color: 0x1d1f22, roughness: 0.6 });
     this.disposables.push(hatchMat);
     const hatchPos = new THREE.Vector3(0, shape.sheer(0.04) + 0.05, shape.z(0.05));
+    const gennakerGeo = gennakerGeometry(spec);
     const hatchRing = add(new THREE.CylinderGeometry(0.12, 0.12, 0.03, 16), hatchMat);
-    hatchRing.position.copy(hatchPos).add(new THREE.Vector3(0, -0.01, 0));
-    this.gennaker = new GennakerCloth(gennakerGeometry(spec));
+    hatchRing.position.copy(cat ? gennakerGeo.hatch : hatchPos).add(new THREE.Vector3(0, -0.01, 0));
+    this.gennaker = new GennakerCloth(gennakerGeo);
     this.group.add(this.gennaker.mesh, this.gennaker.bowsprit, this.gennaker.sheetLine);
+  }
+
+  /**
+   * Catamaran parts: two hulls with their own decks, front and rear beams, a trampoline between the
+   * hulls, a daggerboard in each hull, and a rudder on each transom joined by a tiller bar.
+   */
+  private buildCatamaranBody(
+    spec: YachtSpec,
+    add: (geo: THREE.BufferGeometry, mat: THREE.Material, parent?: THREE.Object3D) => THREE.Mesh,
+    hullMat: THREE.Material,
+    deckMat: THREE.Material,
+    darkMat: THREE.Material,
+    metalMat: THREE.Material,
+    hullColor?: number,
+  ) {
+    const shape = hullShape(spec);
+    const offsets = hullOffsets(spec);
+    const half = Math.abs(offsets[0]);
+    const deckY = this.deckY;
+    for (const off of offsets) {
+      const hull = buildHull(spec, hullColor);
+      hull.translate(off, 0, 0);
+      add(hull, hullMat);
+      const deck = buildDeck(spec, false);
+      deck.translate(off, 0, 0);
+      add(deck, deckMat);
+      // Daggerboard through the hull, a little forward of the middle.
+      const board = add(new THREE.BoxGeometry(0.04, spec.keelDepth, 0.3), darkMat);
+      board.position.set(off, -spec.keelDepth / 2 + 0.05, -spec.loa * 0.06);
+      // Rudder on the transom.
+      const pivot = new THREE.Group();
+      pivot.position.set(off, 0, -spec.rudderX);
+      this.group.add(pivot);
+      this.rudderPivots.push(pivot);
+      const rudder = add(new THREE.BoxGeometry(0.04, 0.9, 0.26), darkMat, pivot);
+      rudder.position.set(0, -0.3, 0.08);
+    }
+    // Beams across both hulls: the front one carries the mast.
+    const frontZ = -spec.mastX;
+    const rearZ = shape.z(0.86);
+    for (const z of [frontZ, rearZ]) {
+      const beamTube = add(new THREE.CylinderGeometry(0.06, 0.06, half * 2, 12), metalMat);
+      beamTube.rotation.z = Math.PI / 2;
+      beamTube.position.set(0, deckY + 0.02, z);
+    }
+    // Tiller bar joining the two rudders.
+    const bar = add(new THREE.CylinderGeometry(0.02, 0.02, half * 2, 8), metalMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0, shape.sheer(1) + 0.12, -spec.rudderX + 0.35);
+    // Trampoline: a dark mesh net stretched between hulls and beams.
+    const inner = half - (spec.hullBeam ?? 0.5) * 0.45;
+    const trampMat = new THREE.MeshStandardMaterial({ color: 0x1f2a33, roughness: 0.9, side: THREE.DoubleSide, transparent: true, opacity: 0.88 });
+    this.disposables.push(trampMat);
+    const tramp = add(new THREE.PlaneGeometry(inner * 2, rearZ - frontZ), trampMat);
+    tramp.rotation.x = -Math.PI / 2;
+    tramp.position.set(0, deckY - 0.02, (frontZ + rearZ) / 2);
   }
 
   private jibTack(): THREE.Vector3 {
     const shape = hullShape(this.spec);
+    // A catamaran's jib tacks onto the bridle between the bows.
+    if (isCatamaran(this.spec)) return new THREE.Vector3(0, shape.sheer(0.02) + 0.05, -this.spec.loa / 2 + 0.7);
     return new THREE.Vector3(0, shape.sheer(0.02) + 0.12, -this.spec.loa / 2 + 0.25);
   }
 
@@ -537,7 +613,7 @@ export class YachtModel {
     [this.jibAngle, this.jibAngleVel] = swing(this.jibAngle, this.jibAngleVel, input.jib.angle, 45);
 
     this.boomPivot.rotation.y = this.mainAngle;
-    this.rudderPivot.rotation.y = input.rudder;
+    for (const pivot of this.rudderPivots) pivot.rotation.y = input.rudder;
     this.windex.rotation.y = Math.PI - input.apparentAngle;
 
     const deck = this.deckY;

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { BOT_SKILLS, BotSkipper } from "./bot";
 import { customCourse, windwardLeewardCourse, type Course } from "./course";
 import { DEG, KNOT } from "./math";
-import { FIRST_25, SPORT_20, RACER_30, type YachtSpec } from "./yachts";
+import { CAT_20, FIRST_25, RACER_40, SKIFF_18, SPORT_20, RACER_30, type YachtSpec } from "./yachts";
 
 function race(course: Course, spec: YachtSpec, windKn = 12, windFrom = 0, startX = 0, startZ = 60, limit = 1500) {
   course.startRace(30);
@@ -58,7 +58,7 @@ describe("race bot", () => {
   });
 
   it("sails every yacht round a course in other winds, including starboard roundings", () => {
-    for (const spec of [SPORT_20, RACER_30]) {
+    for (const spec of [SPORT_20, RACER_30, SKIFF_18, CAT_20, RACER_40]) {
       const course = windwardLeewardCourse(0, 0, 70 * DEG, 350);
       const { rounded } = race(course, spec, 9, 70 * DEG, -60, 20);
       expect(course.finished, spec.name).toBe(true);

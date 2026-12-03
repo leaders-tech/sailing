@@ -190,11 +190,31 @@ export function computeSailForces(spec: YachtSpec, state: BoatState, controls: B
   return { forward, side, heelMoment, yawMoment, main, jib, gennaker, apparent: { speed: aw.speed, angle: aw.angle } };
 }
 
-/** Righting arm GZ (m) for a heel angle. Stability fades and vanishes near 125°. */
+/**
+ * Righting arm GZ (m) for a heel angle. A monohull's stability fades and vanishes near 125°.
+ * A catamaran is very stiff until the windward hull lifts out of the water; after that the whole
+ * weight hangs on the leeward hull and the arm shrinks as it heels more. The crew always gets it
+ * back on its feet (the arm never drops below a quarter of the hull offset), so the game has no
+ * capsize to get stuck in.
+ */
 export function rightingArm(spec: YachtSpec, heel: number): number {
   const a = Math.abs(heel);
+  if (spec.hulls === 2) {
+    const half = (spec.hullSpacing ?? spec.beam * 0.8) / 2;
+    const flying = Math.max(half * Math.cos(a) - 0.45 * Math.sin(a), half * 0.25);
+    return Math.sign(heel) * Math.min(spec.gm * Math.sin(a), flying);
+  }
   const gz = spec.gm * Math.sin(a) * (1 - Math.pow(a / (125 * DEG), 2) * 0.9);
   return Math.sign(heel) * gz;
+}
+
+/** How far auto-trim and bots ease the main when the boat heels too much (0 .. ~0.5 of the sheet). */
+export function depowerEase(spec: YachtSpec, heel: number): number {
+  if (spec.hulls === 2) {
+    // A catamaran crew eases hard as soon as a hull flies, or it would go over.
+    return clamp((Math.abs(heel) - (spec.depowerHeelDeg ?? 6) * DEG) / (8 * DEG), 0, 1) * 0.55;
+  }
+  return clamp((Math.abs(heel) - (spec.depowerHeelDeg ?? 22) * DEG) / (15 * DEG), 0, 1) * 0.35;
 }
 
 export interface StepExtras {
@@ -211,7 +231,13 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   // Hull resistance: skin friction plus wave-making drag that climbs steeply near hull speed.
   const froude = Math.abs(s.u) / Math.sqrt(G * spec.lwl);
   const friction = 0.5 * RHO_WATER * spec.wettedArea * 0.0042 * s.u * Math.abs(s.u);
-  const waveDrag = 7.3 * Math.pow(froude, 6) * m * G * Math.sign(s.u);
+  // Displacement hulls hit a wall near hull speed. Planing and slim catamaran hulls get a soft cap.
+  let waveDrag = 7.3 * Math.pow(froude, 6) * m * G;
+  if (spec.waveDragCap) {
+    const cap = spec.waveDragCap * m * G;
+    waveDrag = (waveDrag * cap) / (waveDrag + cap);
+  }
+  waveDrag *= Math.sign(s.u);
   const heelDrag = 1 + 0.6 * Math.sin(Math.abs(s.heel)); // heeled hulls drag more
   const asternDrag = s.u < 0 ? 2.5 : 1; // a blunt transom pushes a lot of water going backwards
   let fwd = sail.forward - (friction + waveDrag) * heelDrag * asternDrag + (extras.waveForce ?? 0);
@@ -264,11 +290,15 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   const keelMoment = keelLift * 0.25;
   // Hull turning resistance: a linear part, plus cross-flow drag of the hull and keel swinging
   // sideways through the water, which grows with the turn rate squared and stops a fast spin.
-  const yawDamp = -(2500 + 2200 * speed) * s.yawRate - 16000 * s.yawRate * Math.abs(s.yawRate);
+  // Tuned on the 1.9 t Cruiser 25; lighter, smaller hulls push less water aside when they turn.
+  const hullScale = Math.pow(m / 1900, 0.75);
+  const yawDamp = (-(2500 + 2200 * speed) * s.yawRate - 16000 * s.yawRate * Math.abs(s.yawRate)) * hullScale;
   const yawMoment = rudderSide * spec.rudderX + sail.yawMoment + heelHelm + keelMoment + yawDamp;
 
   // Heel.
-  const ix = m * 1.3 * 1.3;
+  // Roll inertia: a catamaran's weight sits out in its hulls.
+  const rollRadius = spec.hulls === 2 ? (spec.hullSpacing ?? spec.beam) / 2 : 1.3;
+  const ix = m * rollRadius * rollRadius;
   const righting = m * G * rightingArm(spec, s.heel);
   const heelDamp = -(4500 + 1500 * speed) * s.heelRate;
   const heelAcc = (sail.heelMoment - righting + heelDamp) / ix;

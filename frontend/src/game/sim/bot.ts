@@ -7,7 +7,7 @@ Edit this file to make bots smarter or sloppier. Copy it as a starting point for
 */
 
 import { Autopilot } from "./autopilot";
-import { apparentWind, createBoatState, idealSheet, stepBoat, type BoatControls, type BoatState, type SailForces } from "./boat";
+import { apparentWind, createBoatState, depowerEase, idealSheet, stepBoat, type BoatControls, type BoatState, type SailForces } from "./boat";
 import { lineSide, type Course, type Line } from "./course";
 import { approach, clamp, DEG, noise1, wrapPi } from "./math";
 import type { YachtSpec } from "./yachts";
@@ -280,7 +280,7 @@ export class BotSkipper {
     const c = this.controls;
     const aw = apparentWind(b, windFrom, windSpeed);
     const err = noise1(time * 0.13 + this.seed * 7.7) * this.skill.trimError;
-    const depower = clamp((Math.abs(b.heel) - 22 * DEG) / (15 * DEG), 0, 1) * 0.35;
+    const depower = depowerEase(this.spec, b.heel);
     c.mainSheet = approach(c.mainSheet, clamp(idealSheet(aw.awF, aw.awR, this.spec.main) + err + depower, 0, 1), 0.6 * dt);
     c.jibSheet = approach(c.jibSheet, clamp(idealSheet(aw.awF, aw.awR, this.spec.jib) + err, 0, 1), 0.6 * dt);
     c.gennakerSheet = approach(c.gennakerSheet ?? 0.5, clamp(idealSheet(aw.awF, aw.awR, this.spec.gennaker) + err, 0, 1), 0.6 * dt);
