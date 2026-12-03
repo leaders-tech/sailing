@@ -14,6 +14,7 @@ import { Ocean } from "./render/ocean";
 import { Spray } from "./render/spray";
 import { YachtModel } from "./render/yachtModel";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
+import { hullShape, type HullShape } from "./sim/hull";
 import { apparentWind, createBoatState, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { Course, windwardLeewardCourse } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
@@ -84,6 +85,7 @@ export class Game {
   private windNow = { fromDir: 0, speed: 0 };
   // Boat motion on the waves (visual): heave, pitch, and wave roll from hull buoyancy.
   private hydro: Hydrostatics;
+  private hullShape: HullShape;
   private float = createFloatState();
   private lastBowImmersion = 0;
   private targetSeaState: number;
@@ -117,12 +119,13 @@ export class Game {
     this.targetSeaState = seaState;
     this.waves = new WaveSet(this.wind.baseDir, seaState);
     this.foam = new FoamField();
-    this.ocean = new Ocean(this.waves, this.env.cubeTarget.texture, this.foam.texture);
+    this.ocean = new Ocean(this.waves, this.env.cubeTarget.texture, this.foam.texture, this.renderer.capabilities.getMaxAnisotropy());
     this.ocean.material.uniforms.uSunDir.value.copy(this.env.sunDir);
     this.ocean.material.uniforms.uHorizon.value.copy(this.env.horizon);
     this.scene.add(this.ocean.mesh);
 
     this.hydro = new Hydrostatics(this.spec);
+    this.hullShape = hullShape(this.spec);
     this.yacht = new YachtModel(this.spec);
     this.scene.add(this.yacht.group);
     this.spray = new Spray();
@@ -185,8 +188,7 @@ export class Game {
     this.yacht.dispose();
     this.buoys.dispose();
     this.env.dispose();
-    this.ocean.mesh.geometry.dispose();
-    this.ocean.material.dispose();
+    this.ocean.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -367,41 +369,35 @@ export class Game {
     const s = (speed / 3) * dt * 60;
 
     if (speed > 0.25) {
-      // Turbulent wake behind the transom and rudder.
-      for (let i = 0; i < 3; i++) {
-        const lat = rnd() * 1.1;
+      const shape = this.hullShape;
+      const half = this.spec.loa / 2;
+      const along = (sh: number) => half - sh * this.spec.loa; // station -> metres forward of centre
+      const emitAt = (fwd: number, lat: number, vOut: number, side: number, size: number, strength: number, maxLife: number) =>
         this.foam.emit({
-          x: b.x - fx * 3.7 + rx * lat,
-          z: b.z - fz * 3.7 + rz * lat,
-          vx: rnd() * 0.6 - fx * speed * 0.15,
-          vz: rnd() * 0.6 - fz * speed * 0.15,
-          size: 0.9 + speed * 0.15,
-          strength: 0.16 * s,
-          maxLife: 0.5,
+          x: b.x + fx * fwd + rx * lat,
+          z: b.z + fz * fwd + rz * lat,
+          vx: rx * side * vOut + rnd() * 0.1,
+          vz: rz * side * vOut + rnd() * 0.1,
+          size,
+          strength,
+          maxLife,
         });
+      const fast = clamp(speed / 3, 0, 1.6);
+      // 1. A narrow turbulent strip straight behind the transom and rudder.
+      for (let i = 0; i < 2; i++) {
+        emitAt(along(1) - 0.1 - Math.random() * 0.3, rnd() * 0.35, 0, 1, 0.45 + speed * 0.04, 1.0 * s, 0.4);
       }
-      // Bow waves: blobs pushed outward make the diverging V (Kelvin) arms.
       for (const side of [-1, 1]) {
-        this.foam.emit({
-          x: b.x + fx * 2.4 + rx * side * 1.0,
-          z: b.z + fz * 2.4 + rz * side * 1.0,
-          vx: rx * side * speed * 0.36 + rnd() * 0.2,
-          vz: rz * side * speed * 0.36 + rnd() * 0.2,
-          size: 0.55,
-          strength: 0.1 * s * (speed / 3),
-          maxLife: 6,
-        });
-        // Wash along the hull sides.
-        const along = rnd() * 4;
-        this.foam.emit({
-          x: b.x + fx * along + rx * side * 1.3,
-          z: b.z + fz * along + rz * side * 1.3,
-          vx: rx * side * 0.6,
-          vz: rz * side * 0.6,
-          size: 0.8,
-          strength: 0.12 * s * (speed / 3),
-          maxLife: 0.8,
-        });
+        // 2. Thin lines along both sides: the water peeling off the hull at the stern quarters,
+        //    spreading out slowly so the two lines diverge behind the boat.
+        emitAt(along(0.97), side * shape.halfBeam(0.97) * 0.92, speed * 0.14, side, 0.36, 0.75 * s * fast, 0.9);
+        // Breaking bow wave at the shoulder: a short streak that is pushed outward (Kelvin arm).
+        emitAt(along(0.2), side * shape.halfBeam(0.2) * 0.95, speed * 0.3, side, 0.34, 0.45 * s * fast * fast, 0.7);
+        // Wash hugging the hull side between the shoulder and the quarter.
+        const st = 0.3 + Math.random() * 0.6;
+        emitAt(along(st), side * shape.halfBeam(st) * 0.9, 0.15, side, 0.3, 0.3 * s * fast, 0.35);
+        // 3. A little foam where the stem cuts the water.
+        emitAt(along(0.03), side * 0.12, speed * 0.2, side, 0.3, 0.4 * s * fast * fast, 0.3);
       }
     }
 

@@ -81,7 +81,8 @@ const stampFrag = /* glsl */ `
   void main() {
     vec2 d = gl_PointCoord - 0.5;
     float r = length(d) * 2.0;
-    float a = (1.0 - smoothstep(0.3, 1.0, r));
+    // Soft-edged dot with a denser core, so lines of dots read as thin streaks.
+    float a = (1.0 - smoothstep(0.15, 1.0, r)) * (0.6 + 0.4 * (1.0 - smoothstep(0.0, 0.45, r)));
     gl_FragColor = vec4(vStrength * a, 0.0, 0.0, 1.0);
   }
 `;
@@ -204,7 +205,7 @@ export class FoamField {
         this.positions[n * 3 + 2] = b.z;
         const fadeIn = Math.min(1, (b.maxLife - b.life) * 8);
         this.strengths[n] = b.strength * dt * (b.life / b.maxLife) * fadeIn;
-        this.sizes[n] = b.size * (1 + (1 - b.life / b.maxLife) * 0.8);
+        this.sizes[n] = b.size * (1 + (1 - b.life / b.maxLife) * 0.3);
         n++;
       }
     }
