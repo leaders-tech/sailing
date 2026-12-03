@@ -7,7 +7,7 @@
 - With every application feature request, update this file and the root `AGENTS.md` in the same change. Identify remaining template pages/features and the parts that now belong to the user's application.
 - User application: the Windward sailing game in `src/game/` and `src/pages/SailingPage.tsx` (route `/`), its tests, the app title, and the PWA manifest name.
 - Remaining template: the old home page (now `/account`), login/dashboard/admin pages, notes panel, auth/socket examples, PWA icons, and their tests.
-- Game code rules: keep physics in `src/game/sim/` free of three.js and DOM; keep rendering in `src/game/render/`; dispose every three.js geometry, material, and render target in `dispose()` (React StrictMode mounts the game twice in dev).
+- Game code rules: the hull shape lives in `src/game/sim/hull.ts` and is shared by the 3D model and buoyancy, so change it there; keep the wave formula in `sim/waves.ts` and the ocean vertex shader in sync; keep physics in `src/game/sim/` free of three.js and DOM; keep rendering in `src/game/render/`; dispose every three.js geometry, material, and render target in `dispose()` (React StrictMode mounts the game twice in dev).
 - When the transition is complete, remove template inventories and all template-specific wording and instructions here. Keep instructions that describe the user's frontend.
 
 ## Working defaults
