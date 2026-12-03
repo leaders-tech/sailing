@@ -2,6 +2,8 @@
 Gennaker cloth: a small mass-spring (Verlet) cloth simulation so the big downwind sail billows,
 curls at the luff, and flogs when the wind comes from too far ahead. It also animates the sail
 coming out of (and going back into) a hatch at the bow, with a retractable bowsprit.
+A trimmed sail is held steady by air damping across the cloth and a soft pull toward its designed
+flying shape; only a luffing sail (physics state, or wind too far forward) is left free to flog.
 Purely visual: the forces that move the boat come from sim/boat.ts. Edit this file to change how the
 gennaker looks or moves. Copy it as a starting point for another cloth (a flag, a spinnaker).
 
@@ -17,6 +19,21 @@ const NU = 15; // simulated columns: luff (u = 0) to leech (u = 1)
 const NV = 19; // simulated rows: foot (v = 0) to head (v = 1)
 const SUBSTEP = 1 / 90;
 const ITERATIONS = 10;
+/**
+ * Air resistance across the cloth, 1/s. A sail that moves sideways pushes air and is slowed down.
+ * Without it the wind pressure keeps feeding waves that run through the cloth, and even a well
+ * trimmed sail flogs by itself.
+ */
+const AIR_DAMP = 30;
+/**
+ * How much of the wind push follows the overall sail surface instead of each little patch.
+ * A force that always follows the local cloth direction makes curled edges spin and flutter.
+ */
+const SMOOTH_PUSH = 0.5;
+/** Spring toward the designed flying shape, 1/s². */
+const SHAPE_PULL = 20;
+/** Depth of the designed belly as a fraction of the foot length. */
+const BELLY = 0.22;
 // The drawn mesh has twice the simulated resolution: in-between points come from a smooth
 // Catmull-Rom curve through the simulated ones, so the cloth looks round, not faceted.
 const RU = (NU - 1) * 2 + 1;
@@ -57,6 +74,7 @@ export class GennakerCloth {
   private geo: THREE.BufferGeometry;
   private pos: Float32Array;
   private prev: Float32Array;
+  private target: Float32Array;
   private renderPos: Float32Array;
   private rowTmp: Float32Array;
   private restU: Float32Array; // rest lengths of constraints, before scaling
@@ -74,6 +92,7 @@ export class GennakerCloth {
     const n = NU * NV;
     this.pos = new Float32Array(n * 3);
     this.prev = new Float32Array(n * 3);
+    this.target = new Float32Array(n * 3);
     this.renderPos = new Float32Array(RU * RV * 3);
     this.rowTmp = new Float32Array(RU * NV * 3);
 
@@ -162,11 +181,19 @@ export class GennakerCloth {
     this.stow();
   }
 
+  /** Simulated particle positions (x, y, z per particle, boat frame). Read only: used by tests. */
+  get particles(): Float32Array {
+    return this.pos;
+  }
+
   /** Put every particle back into the hatch. */
   private stow() {
     const h = this.g.hatch;
     for (let i = 0; i < NU * NV; i++) {
-      this.pos.set([h.x + (Math.random() - 0.5) * 0.05, h.y + (Math.random() - 0.5) * 0.05, h.z], i * 3);
+      // A tiny fixed jitter (not random), so the sail unfolds the same way every time.
+      const jx = (((i * 7919) % 101) / 101 - 0.5) * 0.05;
+      const jy = (((i * 104729) % 103) / 103 - 0.5) * 0.05;
+      this.pos.set([h.x + jx, h.y + jy, h.z], i * 3);
     }
     this.prev.set(this.pos);
   }
@@ -224,10 +251,17 @@ export class GennakerCloth {
     const press = Math.min(140, 2.5 * input.aws * input.aws + 12);
     // Flapping: when the physics says the sail luffs, or the wind is too far forward for this sail.
     const tooClose = 1 - smoothstep(26 * DEG, 40 * DEG, Math.abs(input.awa));
-    const flog = Math.max(input.state === "luffing" ? 0.8 : input.state === "eased" ? 0.3 : 0, tooClose);
+    const flog = Math.max(input.state === "luffing" ? 1 : input.state === "eased" ? 0.4 : 0, tooClose);
     // A filled sail keeps a minimum pressure everywhere, even where the cloth runs along the wind
     // (the luff). That stops the edges curling and the sail collapsing. A flogging sail gets none.
     const floor = 0.5 * (1 - flog);
+
+    // Designed flying shape: the flat sail spread between tack, head, and where the sheet holds the
+    // clew, with a round belly blown downwind. A soft spring pulls a filled sail toward it. The
+    // wind pressure still shapes the cloth, but the spring stops a big sail from folding through
+    // itself and getting stuck flapping on deep angles. A flogging sail is not held.
+    const shapeK = SHAPE_PULL * (1 - flog);
+    if (shapeK > 0) this.buildTargetShape(tack, head, clewTarget, wx, wz, s);
 
     this.accumulator = Math.min(this.accumulator + Math.min(input.dt, 0.05), SUBSTEP * 4);
     const p = this.pos;
@@ -235,7 +269,7 @@ export class GennakerCloth {
     while (this.accumulator >= SUBSTEP) {
       this.accumulator -= SUBSTEP;
       const h2 = SUBSTEP * SUBSTEP;
-      // Overall sail normal (tack-head x tack-clew), turned to face downwind.
+      // Overall sail normal (tack-head x tack-clew), turned to face downwind (all three parts flip).
       const ho = ((NV - 1) * NU) * 3;
       const co0 = (NU - 1) * 3;
       const ax0 = p[ho] - p[0];
@@ -246,11 +280,16 @@ export class GennakerCloth {
       const bz0 = p[co0 + 2] - p[2];
       let gx = ay0 * bz0 - az0 * by0;
       let gz = ax0 * by0 - ay0 * bx0;
-      const gy = az0 * bx0 - ax0 * bz0;
+      let gy = az0 * bx0 - ax0 * bz0;
       if (gx * wx + gz * wz < 0) {
         gx = -gx;
+        gy = -gy;
         gz = -gz;
       }
+      const gl = Math.hypot(gx, gy, gz) || 1;
+      const gxn = gx / gl;
+      const gyn = gy / gl;
+      const gzn = gz / gl;
       for (let v = 0; v < NV; v++) {
         for (let u = 0; u < NU; u++) {
           const i = v * NU + u;
@@ -283,16 +322,29 @@ export class GennakerCloth {
             ny = -ny;
             nz = -nz;
           }
+          // A filled sail is pushed mostly along its overall shape; a flogging one only by its own patches.
+          const smooth = SMOOTH_PUSH * (1 - flog);
+          nx = nx * (1 - smooth) + gxn * smooth;
+          ny = ny * (1 - smooth) + gyn * smooth;
+          nz = nz * (1 - smooth) + gzn * smooth;
+          const nl2 = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl2;
+          ny /= nl2;
+          nz /= nl2;
           const dot = nx * wx + nz * wz;
           const fu = u / (NU - 1);
           const ripple = Math.sin(input.time * 19 - fu * 9 + v * 0.7) * flog * 0.4 * (0.3 + fu);
           const f = press * (Math.max(dot, floor) * (1 - flog) + (dot + ripple) * flog);
-          const ax = nx * f;
-          const ay = ny * f - 9.81;
-          const az = nz * f;
           const x = p[o];
           const y = p[o + 1];
           const z = p[o + 2];
+          // Air resistance across the cloth. A luffing sail gets little of it, so it can still flap.
+          const vn = ((x - q[o]) * nx + (y - q[o + 1]) * ny + (z - q[o + 2]) * nz) / SUBSTEP;
+          const fd = f - AIR_DAMP * (1 - flog * 0.9) * vn;
+          const t = this.target;
+          const ax = nx * fd + (shapeK > 0 ? (t[o] - x) * shapeK : 0);
+          const ay = ny * fd - 9.81 + (shapeK > 0 ? (t[o + 1] - y) * shapeK : 0);
+          const az = nz * fd + (shapeK > 0 ? (t[o + 2] - z) * shapeK : 0);
           const damp = 0.975;
           p[o] = x + (x - q[o]) * damp + ax * h2;
           p[o + 1] = y + (y - q[o + 1]) * damp + ay * h2;
@@ -345,6 +397,38 @@ export class GennakerCloth {
     lp.setXYZ(0, p[co], p[co + 1], p[co + 2]);
     lp.setXYZ(1, block.x, block.y, block.z);
     lp.needsUpdate = true;
+  }
+
+  /** Fill `target` with the designed flying shape (see update). */
+  private buildTargetShape(tack: THREE.Vector3, head: THREE.Vector3, clew: THREE.Vector3, wx: number, wz: number, size: number) {
+    const ax = head.x - tack.x;
+    const ay = head.y - tack.y;
+    const az = head.z - tack.z;
+    const bx = clew.x - tack.x;
+    const by = clew.y - tack.y;
+    const bz = clew.z - tack.z;
+    // Belly direction: the sail normal, turned to face downwind.
+    let nx = ay * bz - az * by;
+    let ny = az * bx - ax * bz;
+    let nz = ax * by - ay * bx;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    const sign = nx * wx + nz * wz < 0 ? -1 : 1;
+    nx = (nx / nl) * sign;
+    ny = (ny / nl) * sign;
+    nz = (nz / nl) * sign;
+    const foot = Math.hypot(bx, by, bz);
+    for (let v = 0; v < NV; v++) {
+      const fv = v / (NV - 1);
+      const w = Math.pow(1 - fv, 0.55);
+      for (let u = 0; u < NU; u++) {
+        const fu = u / (NU - 1);
+        const belly = BELLY * foot * w * Math.sin(Math.PI * fu) * (0.4 + 0.6 * Math.sin(Math.PI * Math.min(1, fv * 1.3)) + 0.3) * size;
+        const o = (v * NU + u) * 3;
+        this.target[o] = tack.x + bx * fu * w + ax * fv + nx * belly;
+        this.target[o + 1] = tack.y + by * fu * w + ay * fv + ny * belly;
+        this.target[o + 2] = tack.z + bz * fu * w + az * fv + nz * belly;
+      }
+    }
   }
 
   /** Fill the drawn mesh: simulated points, plus Catmull-Rom midpoints between them. */
