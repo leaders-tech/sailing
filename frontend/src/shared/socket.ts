@@ -60,6 +60,12 @@ export function createUserSocket(options: CreateSocketOptions) {
   reconnectTimer = window.setTimeout(connect, 0);
 
   return {
+    /** Send one JSON message. Returns false when the socket is not connected right now. */
+    send(message: object): boolean {
+      if (ws?.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(message));
+      return true;
+    },
     sendPing() {
       if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "ping" }));

@@ -5,8 +5,9 @@
 - This backend is starter template material. None of its code, demo behavior, tables, routes, dependencies, or architecture must be preserved for its own sake.
 - Replace or remove starter parts as the user's requested application takes shape. The defaults below apply until the user needs a different design.
 - With every application feature request, update this file and the root `AGENTS.md` to identify remaining template parts and actual user application parts. Update `backend/db/AGENTS.md` too when database ownership changes.
-- Remaining template: all of `backend/`, including auth, demo users, notes, admin endpoints, WebSocket examples, migrations, and tests.
-- User application: none yet.
+- User application: game accounts (public sign-up in `auth/routes.py`, rate limit in `http/rate_limit.py`), the boat shop (`game/boats.py`, `game/rewards.py`, `game/routes.py`, `db/players.py`), and multiplayer rooms over `/ws` (`ws/rooms.py` rules, `ws/routes.py` messages), with tests `tests/test_signup.py`, `test_shop.py`, `test_rooms.py`.
+- Remaining template: notes and admin user-list endpoints (`http/routes.py`, `db/notes.py`), the dev seed user, the per-user `ws/hub.py` notes fan-out, and their tests. Login, refresh, logout, cookies and `ensure_admin` stay as the account base.
+- Rooms live in memory only (a backend restart empties them). Keep room rules in `ws/rooms.py` free of networking so tests can call them directly; validate every number a browser sends.
 - When the transition is complete, remove template inventories and all template-specific wording and instructions here; retain only instructions for the user's backend.
 
 ## Working defaults

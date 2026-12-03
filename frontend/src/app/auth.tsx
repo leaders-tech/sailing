@@ -1,5 +1,5 @@
 /*
-This file keeps the frontend auth state, login helpers, and session loading logic.
+This file keeps the frontend auth state, sign-up and login helpers, and session loading logic.
 Edit this file when login, logout, refresh, or current-user browser behavior changes.
 Copy the provider and hook pattern here when you add another small shared frontend context.
 */
@@ -12,6 +12,8 @@ type AuthContextValue = {
   user: User | null;
   loading: boolean;
   login: (username: string, password: string) => Promise<void>;
+  /** Create a new account; the new player is logged in straight away. */
+  signup: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 };
 
@@ -61,6 +63,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading,
       async login(username: string, password: string) {
         const data = await postJson<{ user: User }>("/auth/login", { username, password });
+        setError("");
+        setUser(data.user);
+      },
+      async signup(username: string, password: string) {
+        const data = await postJson<{ user: User }>("/auth/signup", { username, password });
         setError("");
         setUser(data.user);
       },

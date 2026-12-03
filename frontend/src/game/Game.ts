@@ -6,7 +6,8 @@ Edit this file to change key bindings, game rules, or how systems are wired toge
 
 import * as THREE from "three";
 import { CameraRig, type CameraMode } from "./cameraRig";
-import { Fleet, type Standing } from "./fleet";
+import { Fleet, PLAYER_COLOR, type Standing } from "./fleet";
+import { RemoteFleet, type RemoteState } from "./remoteFleet";
 import { Input } from "./input";
 import { Environment } from "./render/environment";
 import { FoamField } from "./render/foam";
@@ -74,6 +75,8 @@ export interface Telemetry {
     /** Race order with the bots, best first (empty when not racing against bots). */
     standings: Standing[];
   };
+  /** Multiplayer room this game is in (null when sailing solo). */
+  room: { kind: "open" | "race"; host: boolean } | null;
   /** Short news for the player ("Windward mark rounded"), empty when none. */
   message: string;
   hint: string;
@@ -103,6 +106,20 @@ export interface MapData {
 }
 const START = { x: 0, z: 140 };
 
+/** Things the page needs to hear about: rewards, and actions a multiplayer room must share. */
+export type GameEvent =
+  | { type: "finished"; seconds: number; place: number; boats: number; multiplayer: boolean }
+  | { type: "wind"; dirDeg: number; kn: number }
+  | { type: "raceRequest" };
+
+/** A finisher in a multiplayer race, as the server reports it. */
+export interface RoomResult {
+  id: number;
+  name: string;
+  seconds: number;
+  place: number;
+}
+
 export class Game {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -120,6 +137,15 @@ export class Game {
   private course: Course;
   /** Bot yachts racing against the player; null outside a race. */
   private fleet: Fleet | null = null;
+  /** Other players' boats in a multiplayer room. */
+  readonly remote = new RemoteFleet();
+  /** The multiplayer room we are in, or null when sailing solo. */
+  private room: { kind: "open" | "race"; host: boolean } | null = null;
+  private roomResults: RoomResult[] = [];
+  /** Room clock = roomClockBase + performance.now() / 1000. */
+  private roomClockBase = 0;
+  /** Set by the page to hear about finishes and room actions. */
+  onEvent: ((e: GameEvent) => void) | null = null;
   private customCourseActive = false;
   /** Marks placed on the map for the player's own course. */
   private draft: { x: number; z: number; rounding: Rounding }[] = [];
@@ -205,6 +231,7 @@ export class Game {
     this.course = windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir);
     this.buoys = new MarkBuoys(this.course);
     this.scene.add(this.buoys.group);
+    this.scene.add(this.remote.group);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -295,6 +322,16 @@ export class Game {
     this.syncWindUniforms();
   }
 
+  /** Wind keys: solo they change the wind; in a room only the host may, and everyone gets it. */
+  private playerWind(deltaDeg: number, deltaKn: number) {
+    if (this.room && !this.room.host) {
+      this.say("Only the room's host can change the wind.");
+      return;
+    }
+    this.changeWind(deltaDeg, deltaKn);
+    if (this.room) this.onEvent?.({ type: "wind", dirDeg: wrap360(this.wind.baseDir / DEG), kn: this.wind.baseSpeed / KNOT });
+  }
+
   /** Lay a fresh windward-leeward course with its start line just ahead of the boat. */
   resetCourse() {
     const w = this.wind.baseDir;
@@ -310,6 +347,7 @@ export class Game {
 
   /** Start a race against three bots on the current course: 30 second countdown to the gun. */
   startRace() {
+    if (this.room) return; // In a room the host starts a shared race instead.
     this.clearFleet();
     this.course.startRace(30);
     const l = this.course.startLine;
@@ -341,6 +379,119 @@ export class Game {
     this.scene.add(this.buoys.group);
   }
 
+  // ---- Multiplayer rooms ----
+
+  get inRoom() {
+    return this.room !== null;
+  }
+
+  /**
+   * Join a shared world: everyone in the room uses the same wind (direction, speed, seed) and the
+   * same clock, so wind gusts and waves match on every screen. Race rooms lay the shared course.
+   */
+  enterRoom(kind: "open" | "race", host: boolean, clock: number, wind: { dir: number; kn: number; seed: number }, slot: number) {
+    this.clearFleet();
+    this.remote.clear();
+    this.room = { kind, host };
+    this.roomResults = [];
+    this.time = clock;
+    this.roomClockBase = clock - performance.now() / 1000;
+    this.wind.seed = wind.seed;
+    this.applyRoomWind(wind.dir, wind.kn);
+    this.waves.build(this.wind.baseDir, wind.seed);
+    this.ocean.setWaves(this.waves);
+    this.setCourse(windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir), false);
+    // Spread the players out behind the start line so nobody starts inside another boat.
+    const w = this.wind.baseDir;
+    const across = ((slot % 8) - 3.5) * 22;
+    this.boat.x = START.x + Math.cos(w) * across - Math.sin(w) * 30;
+    this.boat.z = START.z + Math.sin(w) * across + Math.cos(w) * 30;
+    this.boat.heading = w + Math.PI / 2;
+    this.boat.u = 1;
+    this.boat.v = 0;
+    this.say(kind === "race" ? "You joined a race room. The host starts the race." : "You joined an open world. Sail anywhere!");
+  }
+
+  leaveRoom() {
+    this.room = null;
+    this.remote.clear();
+    this.roomResults = [];
+    this.course.reset();
+  }
+
+  setRoomHost(host: boolean) {
+    if (this.room) this.room.host = host;
+  }
+
+  /** The room's wind (from the host): direction the wind blows from, degrees, and knots. */
+  applyRoomWind(dirDeg: number, kn: number) {
+    this.wind.baseDir = wrapPi(dirDeg * DEG);
+    this.wind.baseSpeed = clamp(kn, 2, MAX_WIND_KN) * KNOT;
+    this.targetSeaState = seaStateForWind(this.wind.baseSpeed);
+    this.syncWindUniforms();
+  }
+
+  /** The host started a race: lay the shared course and count down to the gun. */
+  startRoomRace(countdown: number) {
+    this.roomResults = [];
+    this.setCourse(windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir), false);
+    this.course.startRace(countdown);
+    this.say(`Race starts in ${Math.round(countdown)} seconds. Be behind the start line at the gun!`);
+  }
+
+  setRoomResults(results: RoomResult[]) {
+    this.roomResults = results;
+  }
+
+  /** This boat's state to send to the other players (see RemoteState). */
+  netState(): RemoteState {
+    const b = this.boat;
+    const f = this.forces;
+    const flog = (st: SailState | undefined) => (st === "luffing" || st === "eased" ? 1 : 0);
+    const c = this.course;
+    const leg = c.finished ? c.marks.length + 1 : !c.started || c.overEarly || c.awaitStart ? -1 : c.nextIndex;
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    return {
+      x: r(b.x),
+      z: r(b.z),
+      h: r(b.heading),
+      heel: r(b.heel),
+      u: r(clamp(b.u, -20, 40)),
+      sails: [r(f?.main.angle ?? 0), r(f?.jib.angle ?? 0), r(f?.gennaker.angle ?? 0)],
+      hoist: [r(this.controls.mainHoist ?? 1), r(this.controls.jibHoist ?? 1), r(this.controls.gennakerHoist ?? 0)],
+      flog: [flog(f?.main.state), flog(f?.jib.state), flog(f?.gennaker.state)],
+      leg: this.room?.kind === "race" && (c.phase === "racing" || c.phase === "finished") ? leg : -1,
+    };
+  }
+
+  /** Standings for a multiplayer race: this boat and every other player, best first. */
+  private roomStandings(): Standing[] {
+    const c = this.course;
+    const finishOf = (id: number) => this.roomResults.find((r) => r.id === id);
+    const targetFor = (leg: number) => {
+      if (leg < 0) return { x: (c.startLine.ax + c.startLine.bx) / 2, z: (c.startLine.az + c.startLine.bz) / 2 };
+      if (leg < c.marks.length) return c.marks[leg];
+      return { x: (c.finishLine.ax + c.finishLine.bx) / 2, z: (c.finishLine.az + c.finishLine.bz) / 2 };
+    };
+    const rows: { row: Standing; key: number }[] = [];
+    const add = (name: string, color: string, isPlayer: boolean, leg: number, x: number, z: number, finishSeconds: number | null) => {
+      const t = targetFor(leg);
+      const distance = Math.hypot(t.x - x, t.z - z);
+      const finished = finishSeconds !== null;
+      const legName = finished ? "Finished" : leg < 0 ? "Start" : leg >= c.marks.length ? "Finish" : `Mark ${leg + 1}/${c.marks.length}`;
+      const key = finished ? 1e9 - finishSeconds : (leg + 1) * 1e5 - distance;
+      rows.push({ row: { name, color, isPlayer, finished, time: finishSeconds ?? 0, leg: legName, distance }, key });
+    };
+    const me = this.netState();
+    add("You", PLAYER_COLOR, true, me.leg, this.boat.x, this.boat.z, c.finished ? c.elapsed : null);
+    for (const p of this.remote.list()) {
+      const done = finishOf(p.id);
+      add(p.name, p.color, false, p.state.leg, p.state.x, p.state.z, done ? done.seconds : null);
+    }
+    rows.sort((a, b) => b.key - a.key);
+    return rows.map((r) => r.row);
+  }
+
   // ---- Map ----
 
   mapData(): MapData {
@@ -356,7 +507,7 @@ export class Game {
       windFromDeg: wrap360(this.wind.baseDir / DEG),
       windKn: this.wind.baseSpeed / KNOT,
       draft: this.draft,
-      others: this.fleet?.positions() ?? [],
+      others: [...(this.fleet?.positions() ?? []), ...this.remote.positions()],
     };
   }
 
@@ -395,6 +546,7 @@ export class Game {
     this.spray.dispose();
     this.yacht.dispose();
     this.clearFleet();
+    this.remote.dispose();
     this.buoys.dispose();
     this.env.dispose();
     this.ocean.dispose();
@@ -426,13 +578,14 @@ export class Game {
     if (inp.wasPressed("KeyC")) this.cycleCamera();
     if (inp.wasPressed("KeyT")) this.toggleAutoTrim();
     if (inp.wasPressed("KeyM")) this.toggleMotor();
-    if (inp.wasPressed("BracketLeft")) this.changeWind(-10, 0);
-    if (inp.wasPressed("BracketRight")) this.changeWind(10, 0);
+    if (inp.wasPressed("BracketLeft")) this.playerWind(-10, 0);
+    if (inp.wasPressed("BracketRight")) this.playerWind(10, 0);
     const big = inp.isDown("ShiftLeft", "ShiftRight") ? 5 : 1;
-    if (inp.wasPressed("Minus")) this.changeWind(0, -2 * big);
-    if (inp.wasPressed("Equal")) this.changeWind(0, 2 * big);
-    if (inp.wasPressed("KeyR") && inp.isDown("ShiftLeft", "ShiftRight")) this.resetCourse();
-    if (inp.wasPressed("KeyG")) {
+    if (inp.wasPressed("Minus")) this.playerWind(0, -2 * big);
+    if (inp.wasPressed("Equal")) this.playerWind(0, 2 * big);
+    if (inp.wasPressed("KeyR") && inp.isDown("ShiftLeft", "ShiftRight") && !this.room) this.resetCourse();
+    if (inp.wasPressed("KeyG") && this.room) this.onEvent?.({ type: "raceRequest" });
+    else if (inp.wasPressed("KeyG")) {
       if (this.course.phase === "countdown" || (this.course.raceMode && this.course.phase === "racing")) this.stopRace();
       else this.startRace();
     }
@@ -531,7 +684,10 @@ export class Game {
   }
 
   private simulate(dt: number) {
-    this.time += dt;
+    // In a room the clock follows real time, so gusts and waves stay in step with the other
+    // players even when this computer draws slowly (frame steps are capped at 0.1 s).
+    if (this.room) this.time = this.roomClockBase + performance.now() / 1000;
+    else this.time += dt;
     const b = this.boat;
 
     // Sea state follows the wind slowly.
@@ -566,6 +722,18 @@ export class Game {
       }
       this.fleet.separate(b);
     }
+    // Other players: push our own boat out of theirs (each player does the same on their side).
+    for (const o of this.remote.list()) {
+      const dx = b.x - o.state.x;
+      const dz = b.z - o.state.z;
+      const d = Math.hypot(dx, dz);
+      const minDist = (this.spec.loa + o.spec.loa) * 0.42;
+      if (d > 0.01 && d < minDist) {
+        b.x += (dx / d) * (minDist - d) * 0.5;
+        b.z += (dz / d) * (minDist - d) * 0.5;
+        b.u *= 0.97;
+      }
+    }
 
     const wasPhase = this.course.phase;
     const wasOver = this.course.overEarly;
@@ -574,6 +742,14 @@ export class Game {
     if (passed === this.course.marks.length) {
       const place = this.fleet ? this.fleet.standings(this.course, b.x, b.z).findIndex((r) => r.isPlayer) + 1 : 0;
       this.say(place ? `Finished ${ordinal(place)} in ${clock(this.course.elapsed)}!` : `Finished in ${clock(this.course.elapsed)}!`);
+      const multiplayer = this.room?.kind === "race" && this.course.raceMode;
+      this.onEvent?.({
+        type: "finished",
+        seconds: this.course.elapsed,
+        place: place || 1,
+        boats: this.fleet ? this.fleet.bots.length + 1 : 1,
+        multiplayer: Boolean(multiplayer),
+      });
     }
     if (wasPhase === "countdown" && this.course.phase === "racing") {
       this.say(this.course.overEarly ? "Over early! Sail back behind the start line, then start again." : "Start! Cross the line and race.");
@@ -635,6 +811,7 @@ export class Game {
     if (dt > 0) this.emitEffects(dt, hBow, fx, fz, rx, rz);
     this.spray.update(dt, this.waterHeight, (x, z) => this.foam.emit({ x, z, vx: 0, vz: 0, size: 0.7, strength: 0.9, maxLife: 0.25 }));
     this.fleet?.updateVisuals(t, dt, this.waterHeight, this.foam, this.camera.position.x, this.camera.position.z);
+    this.remote.updateVisuals(t, dt, this.wind, this.waterHeight, this.foam);
     this.foam.update(this.renderer, b.x, b.z, dt, t);
     this.ocean.material.uniforms.uFoam.value = this.foam.texture;
     this.foam.originUniform(this.ocean.material.uniforms.uFoamOrigin.value);
@@ -812,8 +989,9 @@ export class Game {
         started: cs.started,
         index: cs.nextIndex,
         total: cs.total,
-        standings: this.fleet ? this.fleet.standings(this.course, b.x, b.z) : [],
+        standings: this.fleet ? this.fleet.standings(this.course, b.x, b.z) : this.room?.kind === "race" ? this.roomStandings() : [],
       },
+      room: this.room ? { ...this.room } : null,
       message: this.messageTimer > 0 ? this.message : "",
       hint: this.hint(twa, mainState, jibState),
       fps: this.fps,

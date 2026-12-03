@@ -17,6 +17,7 @@ const anonymousValue = {
   user: null,
   loading: false,
   login: vi.fn().mockResolvedValue(undefined),
+  signup: vi.fn().mockResolvedValue(undefined),
   logout: vi.fn(),
 };
 
