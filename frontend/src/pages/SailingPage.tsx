@@ -7,6 +7,7 @@ Copy this file as a starting point for another full-screen game mode page.
 import { useEffect, useRef, useState } from "react";
 import { Game, type Telemetry } from "../game/Game";
 import { Hud } from "../game/hud/Hud";
+import { YACHTS } from "../game/sim/yachts";
 import { MapPanel } from "../game/hud/MapPanel";
 
 export function SailingPage() {
@@ -18,6 +19,12 @@ export function SailingPage() {
   const [showMap, setShowMap] = useState(false);
   const [game, setGame] = useState<Game | null>(null);
   const [error, setError] = useState("");
+  const [yachtId, setYachtId] = useState(YACHTS[0].id);
+
+  const chooseYacht = (id: string) => {
+    setYachtId(id);
+    gameRef.current?.setYacht(id);
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -73,7 +80,7 @@ export function SailingPage() {
       {game && started && showMap ? <MapPanel game={game} onClose={() => setShowMap(false)} /> : null}
       {!started ? (
         <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-slate-950/60 via-slate-950/20 to-slate-950/60 p-4">
-          <div className="max-w-lg rounded-3xl bg-slate-950/60 p-8 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur-md">
+          <div className="max-w-2xl rounded-3xl bg-slate-950/60 p-8 text-white shadow-2xl ring-1 ring-white/10 backdrop-blur-md">
             <h1 className="text-4xl font-semibold tracking-tight">Windward</h1>
             <p className="mt-2 text-sky-100/80">A sailing simulator. Real wind, real sail trim, open water.</p>
             <ul className="mt-5 space-y-1.5 text-sm text-white/80">
@@ -89,6 +96,23 @@ export function SailingPage() {
               </li>
               <li>Cross the start line, round the orange marks (flag colour shows the side), and finish back through the line. Press G to race.</li>
             </ul>
+            <p className="mt-5 text-xs font-semibold uppercase tracking-wider text-sky-200/80">Choose your yacht</p>
+            <div className="mt-2 grid gap-2 sm:grid-cols-3">
+              {YACHTS.map((y) => (
+                <button
+                  key={y.id}
+                  type="button"
+                  aria-pressed={y.id === yachtId}
+                  onClick={() => chooseYacht(y.id)}
+                  className={`rounded-2xl px-3 py-2.5 text-left ring-1 transition ${
+                    y.id === yachtId ? "bg-sky-400/25 ring-sky-300" : "bg-white/5 ring-white/10 hover:bg-white/10"
+                  }`}
+                >
+                  <span className="block font-semibold">{y.name}</span>
+                  <span className="mt-0.5 block text-xs leading-snug text-white/70">{y.blurb}</span>
+                </button>
+              ))}
+            </div>
             {error ? <p className="mt-4 rounded-xl bg-rose-500/20 px-3 py-2 text-sm text-rose-200">{error}</p> : null}
             <button className="mt-6 rounded-full bg-sky-400 px-6 py-2.5 font-semibold text-slate-950 hover:bg-sky-300" onClick={() => setStarted(true)}>
               Set sail

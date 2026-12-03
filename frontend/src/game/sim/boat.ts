@@ -15,7 +15,7 @@ const RHO_WATER = 1025;
 const G = 9.81;
 /** Propeller disc area (m², about a 33 cm prop) and the share of its jet that hits the rudder. */
 const PROP_DISC_AREA = 0.085;
-const WASH_ON_RUDDER = 0.35;
+const WASH_ON_RUDDER = 0.28;
 
 export interface BoatControls {
   /** Rudder angle in radians, positive turns the boat to starboard (clockwise). */
@@ -238,7 +238,11 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   }
 
   // Rudder.
-  const rudderLocalV = s.v + s.yawRate * spec.rudderX;
+  // Sideways water speed at the rudder. The hull in front straightens the flow (ship-manoeuvring
+  // models call it the flow-straightening factor), so the rudder sees only part of the cross-flow
+  // and keeps biting while the boat turns.
+  const FLOW_STRAIGHTENING = 0.5;
+  const rudderLocalV = (s.v + s.yawRate * spec.rudderX) * FLOW_STRAIGHTENING;
   const direction = s.u >= -0.05 ? 1 : -1;
   // The prop wash adds straight-back flow over the rudder, which makes the side-slip angle smaller.
   const axialFlow = direction > 0 ? Math.sqrt(s.u * s.u + washV2) : Math.abs(s.u);
@@ -258,7 +262,9 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   // Yaw: rudder, sail balance, heel-induced weather helm, and hull damping.
   const heelHelm = -sail.forward * 0.9 * Math.sin(s.heel);
   const keelMoment = keelLift * 0.25;
-  const yawDamp = -(7000 + 7000 * speed) * s.yawRate;
+  // Hull turning resistance: a linear part, plus cross-flow drag of the hull and keel swinging
+  // sideways through the water, which grows with the turn rate squared and stops a fast spin.
+  const yawDamp = -(2500 + 2200 * speed) * s.yawRate - 16000 * s.yawRate * Math.abs(s.yawRate);
   const yawMoment = rudderSide * spec.rudderX + sail.yawMoment + heelHelm + keelMoment + yawDamp;
 
   // Heel.

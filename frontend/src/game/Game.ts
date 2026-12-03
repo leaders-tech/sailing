@@ -21,7 +21,7 @@ import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
 import { seaStateForWind, stormFactor, WaveSet } from "./sim/waves";
 import { WindField } from "./sim/wind";
-import { FIRST_25 } from "./sim/yachts";
+import { FIRST_25, yachtById, type YachtSpec } from "./sim/yachts";
 
 export interface Telemetry {
   speedKn: number;
@@ -120,7 +120,7 @@ export class Game {
   private trackTimer = 0;
   private message = "";
   private messageTimer = 0;
-  private spec = FIRST_25;
+  private spec: YachtSpec = FIRST_25;
   private boat = createBoatState(START.x, START.z, 40 * DEG);
   private controls: BoatControls = {
     rudder: 0,
@@ -209,6 +209,29 @@ export class Game {
   }
 
   // ---- Actions the HUD can call ----
+
+  get yachtId() {
+    return this.spec.id;
+  }
+
+  /** Swap to another yacht from sim/yachts.ts, keeping the boat where it is. */
+  setYacht(id: string) {
+    const spec = yachtById(id);
+    if (spec.id === this.spec.id) return;
+    this.spec = spec;
+    this.scene.remove(this.yacht.group);
+    this.yacht.dispose();
+    this.yacht = new YachtModel(spec);
+    this.scene.add(this.yacht.group);
+    this.hydro = new Hydrostatics(spec);
+    this.hullShape = hullShape(spec);
+    this.float = createFloatState();
+    this.boat.u = 0;
+    this.boat.v = 0;
+    this.boat.yawRate = 0;
+    this.boat.heel = 0;
+    this.boat.heelRate = 0;
+  }
 
   toggleAutoTrim() {
     this.autoTrim = !this.autoTrim;
