@@ -10,16 +10,17 @@ const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
 
 export function BoatPicture({ spec }: { spec: YachtSpec }) {
   // Everything is drawn in metres, then the viewBox scales it to the card.
-  const w = 20;
-  const h = 20;
-  const scale = Math.min(13 / spec.loa, 15 / (spec.mastHeight + spec.freeboard + 1.5));
+  // A wide picture (like the card), boat in the middle, keel cut off by the bottom edge.
+  const w = 40;
+  const h = 16;
+  const scale = Math.min(22 / spec.loa, 12.5 / (spec.mastHeight + spec.freeboard + 0.6));
   const L = spec.loa * scale;
-  const bow = 10 + L / 2;
-  const stern = 10 - L / 2;
-  const water = 15.5;
+  const bow = w / 2 + L / 2;
+  const stern = w / 2 - L / 2;
+  const water = 13.4;
   const deck = water - spec.freeboard * scale;
-  const keel = water + Math.min(3.5, spec.keelDepth * scale);
-  const mastX = 10 + spec.mastX * scale;
+  const keel = water + Math.min(2.6, spec.keelDepth * scale);
+  const mastX = w / 2 + spec.mastX * scale;
   const top = deck - spec.mastHeight * scale;
   const boom = deck - spec.boomHeight * scale;
   const stay = deck - spec.forestayHeight * scale;
@@ -28,8 +29,8 @@ export function BoatPicture({ spec }: { spec: YachtSpec }) {
   const hull = (dx: number, dy: number) =>
     `M${stern + dx} ${deck + dy} L${bow + dx} ${deck - 0.25 + dy} Q${bow - 0.6 + dx} ${water + 0.5 + dy} ${bow - 2 + dx} ${water + 0.6 + dy} L${stern + 0.3 + dx} ${water + 0.4 + dy} Z`;
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-full w-full" role="img" aria-label={`${spec.name} drawing`}>
-      <rect x="0" y={water} width={w} height={h - water} fill="#0c4a6e" opacity="0.55" />
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="xMidYMax meet" className="h-full w-full" role="img" aria-label={`${spec.name} drawing`}>
+      <rect x={-w} y={water} width={w * 3} height={h} fill="#0c4a6e" opacity="0.55" />
       {cat ? <path d={hull(0.7, -0.35)} fill={hex(spec.hullColor)} opacity="0.55" /> : null}
       {!cat ? <path d={`M${mastX - 0.25} ${water} L${mastX + 0.25} ${water} L${mastX + 0.1} ${keel} L${mastX - 0.35} ${keel} Z`} fill="#1f2937" /> : null}
       <path d={hull(0, 0)} fill={hex(spec.hullColor)} stroke="#0f172a" strokeWidth="0.08" />
