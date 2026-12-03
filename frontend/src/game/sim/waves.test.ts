@@ -6,7 +6,7 @@ Copy a test pattern here when you add another sea feature (swell, currents).
 */
 
 import { describe, expect, it } from "vitest";
-import { seaStateForWind, WAVE_COUNT, WaveSet } from "./waves";
+import { MAX_SEA_STATE, seaStateForWind, stormFactor, WAVE_COUNT, WaveSet } from "./waves";
 
 describe("wave set", () => {
   it("builds the same random sea every time", () => {
@@ -44,5 +44,20 @@ describe("wave set", () => {
       set.displace(x0, z0, t, d);
       expect(set.heightAt(x0 + d.x, z0 + d.z, t)).toBeCloseTo(d.y, 2);
     }
+  });
+
+  it("builds a storm sea in a gale, with sharp crests that still never loop", () => {
+    const fresh = seaStateForWind(9);
+    const storm = seaStateForWind(30);
+    expect(storm).toBeGreaterThan(fresh * 2.5);
+    expect(seaStateForWind(100)).toBe(MAX_SEA_STATE);
+    expect(stormFactor(fresh)).toBe(0);
+    expect(stormFactor(storm)).toBeGreaterThan(0.9);
+    const set = new WaveSet(0, storm);
+    for (const x of set.waves) expect(x.q * x.k * x.amp * WAVE_COUNT).toBeLessThan(1);
+    // Highest point over a patch of sea: storm waves several metres tall.
+    let top = 0;
+    for (let x = -200; x <= 200; x += 5) for (let z = -200; z <= 200; z += 5) top = Math.max(top, set.heightAt(x, z, 3));
+    expect(top).toBeGreaterThan(3);
   });
 });

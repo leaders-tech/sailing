@@ -133,4 +133,35 @@ describe("yacht physics", () => {
     const reefed = sailSteady(60, 24, 60, true, { mainHoist: 0.55, jibHoist: 0.5 });
     expect(Math.abs(reefed.heelDeg)).toBeLessThan(Math.abs(full.heelDeg) - 3);
   });
+
+  it("stays numerically stable in a 55 knot storm with full sail", () => {
+    for (const twa of [50, 90, 150]) {
+      const r = sailSteady(twa, 55, 60);
+      expect(Number.isFinite(r.speedKn)).toBe(true);
+      expect(r.maxHeelDeg).toBeLessThanOrEqual(100);
+      expect(Math.abs(r.speedKn)).toBeLessThan(20);
+    }
+  });
+
+  it("is overpowered in a gale with full sail but manageable when reefed", () => {
+    const full = sailSteady(70, 40, 60);
+    const reefed = sailSteady(70, 40, 60, true, { mainHoist: 0.45, jibHoist: 0 });
+    expect(full.maxHeelDeg).toBeGreaterThan(40);
+    expect(reefed.maxHeelDeg).toBeLessThan(full.maxHeelDeg - 10);
+  });
+
+  it("loses rudder grip when heeled far over (broaching)", () => {
+    const upright = createBoatState(0, 0, 90 * DEG);
+    const heeled = createBoatState(0, 0, 90 * DEG);
+    heeled.heel = 50 * DEG;
+    const c: BoatControls = { rudder: 0.4, mainSheet: 1, jibSheet: 1, throttle: 0, motorOn: false, mainHoist: 0, jibHoist: 0 };
+    for (const s of [upright, heeled]) {
+      s.u = 4;
+      for (let t = 0; t < 1; t += 1 / 120) {
+        s.heel = s === heeled ? 50 * DEG : 0;
+        stepBoat(FIRST_25, s, c, 0, 0, 1 / 120);
+      }
+    }
+    expect(heeled.heading - 90 * DEG).toBeLessThan((upright.heading - 90 * DEG) * 0.5);
+  });
 });

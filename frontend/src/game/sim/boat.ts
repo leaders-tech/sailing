@@ -238,7 +238,11 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   const rudderStall = 24 * DEG;
   const rudderAoa = clamp(c.rudder * direction + flowAngle, -rudderStall * 1.3, rudderStall * 1.3);
   const rudderCl = 4.0 * Math.sin(clamp(rudderAoa, -rudderStall, rudderStall)) * (Math.abs(rudderAoa) > rudderStall ? 0.65 : 1);
-  const rudderQ = 0.5 * RHO_WATER * spec.rudderArea * (speed * speed + washQ * 40);
+  // Heeled hard, the rudder tilts and sucks air down from the surface (ventilation), so it loses grip:
+  // with strong weather helm the boat rounds up into the wind (a broach).
+  const absHeel = Math.abs(s.heel);
+  const rudderGrip = Math.cos(absHeel) ** 2 * (1 - 0.7 * smoothstep(32 * DEG, 55 * DEG, absHeel));
+  const rudderQ = 0.5 * RHO_WATER * spec.rudderArea * (speed * speed + washQ * 40) * rudderGrip;
   const rudderSide = -rudderQ * rudderCl * direction;
   side += rudderSide;
   fwd -= Math.abs(rudderSide) * Math.abs(Math.sin(c.rudder)) * 0.5;

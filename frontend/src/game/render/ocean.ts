@@ -1,12 +1,13 @@
 /*
 Ocean surface: a camera-centred radial mesh displaced by Gerstner waves in the vertex shader,
 with chaotic ripple normals, sky reflections, sun glitter, subsurface colour, lingering whitecaps,
-wake foam, and distance haze.
+wake foam, and distance haze. In a storm (uStorm > 0) crests lean forward and curl, break into
+wide patches of foam, and the wind tears foam streaks across the sea.
 Edit this file to change how the water looks. Wave shapes come from sim/waves.ts.
 */
 
 import * as THREE from "three";
-import { WAVE_COUNT, type WaveSet } from "../sim/waves";
+import { stormFactor, WAVE_COUNT, type WaveSet } from "../sim/waves";
 import { createWaterDetail } from "./waterDetail";
 
 function buildRadialGrid(rings: number, segments: number, innerStep: number, radius: number): THREE.BufferGeometry {
@@ -55,6 +56,7 @@ const vertexShader = /* glsl */ `
   uniform vec4 uWaveA[WAVES];
   uniform vec4 uWaveB[WAVES];
   uniform vec3 uCenter;
+  uniform float uStorm;
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec4 vCrest; // crest sharpness now, and 0.7 s, 1.6 s, 3 s ago (whitecaps linger)
@@ -80,6 +82,11 @@ const vertexShader = /* glsl */ `
       disp.x += b.x * amp * a.x * c;
       disp.z += b.x * amp * a.y * c;
       disp.y += amp * s;
+      // Storm: the top of each long crest is pushed ahead of the wave so it leans and curls over.
+      // This is only drawn; physics uses the plain Gerstner height (the shift is small and at the very top).
+      float curl = uStorm * amp * 0.55 * pow(max(s, 0.0), 6.0) * smoothstep(8.0, 30.0, lambda);
+      disp.x += a.x * curl;
+      disp.z += a.y * curl;
       n.x -= a.x * a.z * amp * c;
       n.z -= a.y * a.z * amp * c;
       n.y -= b.x * a.z * amp * s;
@@ -106,6 +113,7 @@ const fragmentShader = /* glsl */ `
   uniform sampler2D uFoam;
   uniform vec3 uFoamOrigin; // x, z = world centre, y = size
   uniform float uSeaState;
+  uniform float uStorm;
   uniform float uCapSigma;
   uniform vec2 uWindDir;
   varying vec3 vWorld;
@@ -163,7 +171,9 @@ const fragmentShader = /* glsl */ `
     vec3 body = deep * (0.8 + 0.4 * patchCol) + scatter * (0.18 + 0.55 * crestLight * (0.4 + backLit)) * sunUp;
     body *= 0.6 + 0.4 * max(dot(N, uSunDir), 0.0);
 
-    vec3 col = mix(body, sky, fresnel);
+    // Storm water is greyer and darker under a heavy sky.
+    body = mix(body, vec3(0.02, 0.035, 0.045), uStorm * 0.5);
+    vec3 col = mix(body, sky * (1.0 - 0.35 * uStorm), fresnel);
 
     // Sun glitter: a tight highlight plus a broader sheen.
     float sd = max(dot(R, uSunDir), 0.0);
@@ -179,9 +189,10 @@ const fragmentShader = /* glsl */ `
     // and the foam they leave fades behind the crest over a few seconds.
     // uCapSigma is one standard deviation of the summed crest sharpness (computed on the CPU).
     float sigma = uCapSigma;
-    float capThreshold = sigma * mix(2.6, 1.4, clamp(uSeaState - 0.8, 0.0, 1.0));
+    float capThreshold = sigma * mix(2.6, 1.4, clamp(uSeaState - 0.8, 0.0, 1.0)) - sigma * 0.5 * uStorm;
     float windOn = smoothstep(0.7, 1.1, uSeaState);
-    float breakPatch = smoothstep(0.4, 0.7, texture2D(uDetail, (q - vec2(uTime * 2.0, 0.0)) / 97.0).b);
+    // In a storm almost every big crest breaks, not just a few patches.
+    float breakPatch = smoothstep(0.4 - 0.35 * uStorm, 0.7 - 0.3 * uStorm, texture2D(uDetail, (q - vec2(uTime * 2.0, 0.0)) / 97.0).b);
     vec4 brk = smoothstep(vec4(capThreshold), vec4(capThreshold + sigma * 0.7), vCrest);
     float capNow = max(max(brk.x, brk.y * 0.75), max(brk.z * 0.45, brk.w * 0.22));
     float caps = capNow * breakPatch * windOn;
@@ -201,7 +212,10 @@ const fragmentShader = /* glsl */ `
     float under = clamp(wake * 1.4 + caps * 0.6, 0.0, 1.0) * (1.0 - fresnel * 0.7);
     col = mix(col, col * 0.7 + vec3(0.03, 0.17, 0.17) * (0.4 + 0.6 * sunUp), under * 0.75);
 
-    float foam = clamp(max(wakeFoam, max(capFoam, capThin * foamTex)), 0.0, 1.0);
+    // Storm: long foam streaks blown along the wind, and the breaking crests leave thick foam.
+    float streakFoam = uStorm * smoothstep(0.6, 0.95, streaks * 0.55 + clumps * 0.35 + bubbles * 0.3) * 0.55;
+    float breakFoam = uStorm * smoothstep(0.2, 0.75, caps * (0.25 + 1.1 * foamTex));
+    float foam = clamp(max(max(wakeFoam, max(capFoam, capThin * foamTex)), max(streakFoam, breakFoam)), 0.0, 1.0);
     vec3 foamCol = vec3(0.92, 0.96, 0.98) * (0.55 + 0.45 * max(dot(N, uSunDir), 0.0)) * (0.35 + 0.65 * sunUp) * 1.6 + sky * 0.15;
     col = mix(col, foamCol, foam * 0.92);
 
@@ -241,6 +255,7 @@ export class Ocean {
         uFoam: { value: foam },
         uFoamOrigin: { value: new THREE.Vector3(0, 300, 0) },
         uSeaState: { value: 1 },
+        uStorm: { value: 0 },
         uCapSigma: { value: 0.1 },
         uWindDir: { value: new THREE.Vector2(0, 1) },
         uDetail: { value: this.detail },
@@ -254,6 +269,7 @@ export class Ocean {
   setWaves(waves: WaveSet) {
     waves.toUniforms(this.waveA, this.waveB);
     this.material.uniforms.uSeaState.value = waves.seaState;
+    this.material.uniforms.uStorm.value = stormFactor(waves.seaState);
     // Same weighting as the vertex shader's whitecap crest sum (long waves only).
     let variance = 0;
     for (const w of waves.waves) {

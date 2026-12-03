@@ -4,7 +4,7 @@ Edit this file to change how wind varies in space and time.
 The same seed and time give the same wind on every computer, which multiplayer will rely on.
 */
 
-import { DEG, KNOT, noise1, noise2 } from "./math";
+import { DEG, KNOT, noise1, noise2, smoothstep } from "./math";
 
 export interface WindSample {
   /** Direction the wind blows FROM, radians clockwise from north. */
@@ -37,9 +37,11 @@ export class WindField {
     const s = this.seed * 17.3;
     const gust = noise2(along * 0.006 + s, across * 0.004) * 0.6 + noise1(t * 0.07 + s) * 0.4;
     const shift = noise2(along * 0.002 - s, across * 0.002 + 5.1) * 0.5 + noise1(t * 0.02 + s * 3) * 0.5;
+    // Gale and storm winds are much gustier: gusts up to about 40% over the mean.
+    const gustAmp = 0.22 + 0.18 * smoothstep(12, 25, this.baseSpeed);
     return {
-      fromDir: this.baseDir + shift * 9 * DEG * this.gustiness,
-      speed: Math.max(0, this.baseSpeed * (1 + gust * 0.22 * this.gustiness)),
+      fromDir: this.baseDir + shift * (9 + 4 * smoothstep(12, 25, this.baseSpeed)) * DEG * this.gustiness,
+      speed: Math.max(0, this.baseSpeed * (1 + gust * gustAmp * this.gustiness)),
     };
   }
 }
