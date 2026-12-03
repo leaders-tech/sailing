@@ -173,6 +173,29 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, view: View, d
     ctx.stroke();
   }
 
+  // Bot yachts: coloured hulls with their names.
+  for (const o of d.others) {
+    const len = Math.max(12, 7.6 * view.scale);
+    ctx.save();
+    ctx.translate(sx(o.x), sy(o.z));
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.font = "11px ui-sans-serif, system-ui";
+    ctx.textAlign = "left";
+    ctx.fillText(o.name, len * 0.6, -len * 0.4);
+    ctx.rotate(o.heading);
+    ctx.fillStyle = o.color;
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -len / 2);
+    ctx.quadraticCurveTo(len * 0.3, 0, len * 0.18, len / 2);
+    ctx.lineTo(-len * 0.18, len / 2);
+    ctx.quadraticCurveTo(-len * 0.3, 0, 0, -len / 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Boat: a small hull shape pointing along the heading, drawn at least 14 px long.
   const bx = sx(d.boat.x);
   const by = sy(d.boat.z);

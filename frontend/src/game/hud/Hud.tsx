@@ -193,6 +193,26 @@ function WindCompass({ t }: { t: Telemetry }) {
   );
 }
 
+/** Race order against the bots. */
+function Standings({ rows }: { rows: Telemetry["course"]["standings"] }) {
+  return (
+    <table className="mt-2 w-full text-xs tabular-nums" data-testid="standings">
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={r.name} className={r.isPlayer ? "font-semibold text-white" : "text-white/75"}>
+            <td className="w-5 pr-1 font-mono text-white/50">{i + 1}</td>
+            <td className="pr-2">
+              <span className="mr-1.5 inline-block h-2 w-2 rounded-full" style={{ background: r.color }} />
+              {r.name}
+            </td>
+            <td className="text-right font-mono text-white/60">{r.finished ? formatTime(r.time) : r.leg === "Start" ? "Start" : `${r.leg} · ${fmt(r.distance, 0)} m`}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => void }) {
   const c = t.course;
   const title = c.raceMode ? "Race" : c.custom ? "My course · practice" : "Practice course";
@@ -241,6 +261,7 @@ function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => v
         </>
       )}
       <div className="mt-1 font-mono text-sm tabular-nums text-white/60">Time {formatTime(Math.max(0, c.elapsed))}</div>
+      {c.standings.length > 0 ? <Standings rows={c.standings} /> : null}
       <div className="mt-2 flex flex-wrap gap-2">
         {c.phase === "countdown" || (c.raceMode && c.phase === "racing") ? (
           <button className={btn} onClick={() => onAction("stopRace")}>
@@ -248,7 +269,7 @@ function CoursePanel({ t, onAction }: { t: Telemetry; onAction: (a: string) => v
           </button>
         ) : (
           <button className={`${btn} bg-amber-500/70 hover:bg-amber-500/90`} onClick={() => onAction("startRace")}>
-            {c.finished ? "Race again (G)" : "Start race (G)"}
+            {c.finished ? "Race again (G)" : "Race the bots (G)"}
           </button>
         )}
         <button className={btn} onClick={() => onAction("resetCourse")}>
@@ -436,7 +457,7 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
     ["[  /  ]", "Rotate the wind 10°"],
     ["-  /  =", "Wind speed −2 / +2 knots (Shift: 10 knots, up to a 60 knot storm)"],
     ["Shift + R", "Lay a new windward-leeward course from where you are"],
-    ["G", "Start a race (30 s countdown) / stop racing"],
+    ["G", "Race three bots (30 s countdown) / stop racing"],
     ["N  or  Tab", "Map: see your track, wind and marks; place your own marks"],
     ["P / Esc", "Pause"],
   ];

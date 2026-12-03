@@ -1,6 +1,6 @@
 /*
 This file checks that the sailing game page loads, starts, and responds to the keyboard:
-steering, autopilot, sail furling, the gennaker, the map, and the race start.
+the yacht picker, steering, autopilot, sail furling, the gennaker, the map, and a race against bots.
 Edit this file when the start screen, HUD, or game controls change.
 Copy a test pattern here when you add another game mode or screen.
 */
@@ -14,6 +14,10 @@ test("game starts and the boat sails", async ({ page }) => {
   await page.goto("/");
   // The 3D engine is a large lazy chunk; the first dev-server load can take a while.
   await expect(page.getByRole("heading", { name: "Windward" })).toBeVisible({ timeout: 45_000 });
+  // Pick a yacht on the start screen.
+  const racer = page.getByRole("button", { name: /Racer 30/ });
+  await racer.click();
+  await expect(racer).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Set sail" }).click();
 
   await expect(page.getByText("Speed", { exact: true })).toBeVisible();
@@ -53,6 +57,11 @@ test("game starts and the boat sails", async ({ page }) => {
   await page.keyboard.press("KeyG");
   await expect(page.getByText("Start gun in")).toBeVisible();
   await expect(page.getByTestId("course-panel")).toContainText("Race");
+  // Three bots join: the standings list four boats, the player among them.
+  const standings = page.getByTestId("standings");
+  await expect(standings.locator("tr")).toHaveCount(4);
+  await expect(standings).toContainText("You");
+  await expect(standings).toContainText("Albatross");
 
   // The help panel opens and closes with H.
   await page.keyboard.press("KeyH");

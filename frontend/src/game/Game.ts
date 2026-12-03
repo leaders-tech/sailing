@@ -6,6 +6,7 @@ Edit this file to change key bindings, game rules, or how systems are wired toge
 
 import * as THREE from "three";
 import { CameraRig, type CameraMode } from "./cameraRig";
+import { Fleet, type Standing } from "./fleet";
 import { Input } from "./input";
 import { Environment } from "./render/environment";
 import { FoamField } from "./render/foam";
@@ -70,6 +71,8 @@ export interface Telemetry {
     started: boolean;
     index: number;
     total: number;
+    /** Race order with the bots, best first (empty when not racing against bots). */
+    standings: Standing[];
   };
   /** Short news for the player ("Windward mark rounded"), empty when none. */
   message: string;
@@ -95,6 +98,8 @@ export interface MapData {
   windKn: number;
   /** Marks the player is placing for their own course. */
   draft: { x: number; z: number; rounding: Rounding }[];
+  /** Bot yachts in the race. */
+  others: { x: number; z: number; heading: number; color: string; name: string }[];
 }
 const START = { x: 0, z: 140 };
 
@@ -113,6 +118,8 @@ export class Game {
   private wind = new WindField(0, 12, 7);
   private waves: WaveSet;
   private course: Course;
+  /** Bot yachts racing against the player; null outside a race. */
+  private fleet: Fleet | null = null;
   private customCourseActive = false;
   /** Marks placed on the map for the player's own course. */
   private draft: { x: number; z: number; rounding: Rounding }[] = [];
@@ -226,6 +233,7 @@ export class Game {
     this.hydro = new Hydrostatics(spec);
     this.hullShape = hullShape(spec);
     this.float = createFloatState();
+    this.clearFleet();
     this.boat.u = 0;
     this.boat.v = 0;
     this.boat.yawRate = 0;
@@ -300,18 +308,31 @@ export class Game {
     return true;
   }
 
-  /** Start a race on the current course: 30 second countdown to the gun. */
+  /** Start a race against three bots on the current course: 30 second countdown to the gun. */
   startRace() {
+    this.clearFleet();
     this.course.startRace(30);
+    const l = this.course.startLine;
+    this.fleet = new Fleet(this.spec, this.course, 3, 30, (l.ax + l.bx) / 2, (l.az + l.bz) / 2, this.wind.baseDir);
+    this.scene.add(this.fleet.group);
     this.say("Race starts in 30 seconds. Be behind the start line at the gun!");
   }
 
   /** Stop racing and go back to practice on the same course. */
   stopRace() {
     this.course.reset();
+    this.clearFleet();
+  }
+
+  private clearFleet() {
+    if (!this.fleet) return;
+    this.scene.remove(this.fleet.group);
+    this.fleet.dispose();
+    this.fleet = null;
   }
 
   private setCourse(course: Course, custom: boolean) {
+    this.clearFleet();
     this.course = course;
     this.customCourseActive = custom;
     this.scene.remove(this.buoys.group);
@@ -335,6 +356,7 @@ export class Game {
       windFromDeg: wrap360(this.wind.baseDir / DEG),
       windKn: this.wind.baseSpeed / KNOT,
       draft: this.draft,
+      others: this.fleet?.positions() ?? [],
     };
   }
 
@@ -372,6 +394,7 @@ export class Game {
     this.foam.dispose();
     this.spray.dispose();
     this.yacht.dispose();
+    this.clearFleet();
     this.buoys.dispose();
     this.env.dispose();
     this.ocean.dispose();
@@ -537,11 +560,21 @@ export class Game {
       this.accumulator -= PHYSICS_DT;
     }
 
+    if (this.fleet) {
+      for (const name of this.fleet.simulate(this.wind, this.time, dt, this.waterHeight)) {
+        if (!this.course.finished) this.say(`${name} has finished.`);
+      }
+      this.fleet.separate(b);
+    }
+
     const wasPhase = this.course.phase;
     const wasOver = this.course.overEarly;
     const passed = this.course.update(b.x, b.z, dt);
     if (passed >= 0 && passed < this.course.marks.length) this.say(`${this.course.marks[passed].name} rounded at ${clock(this.course.elapsed)}.`);
-    if (passed === this.course.marks.length) this.say(`Finished in ${clock(this.course.elapsed)}!`);
+    if (passed === this.course.marks.length) {
+      const place = this.fleet ? this.fleet.standings(this.course, b.x, b.z).findIndex((r) => r.isPlayer) + 1 : 0;
+      this.say(place ? `Finished ${ordinal(place)} in ${clock(this.course.elapsed)}!` : `Finished in ${clock(this.course.elapsed)}!`);
+    }
     if (wasPhase === "countdown" && this.course.phase === "racing") {
       this.say(this.course.overEarly ? "Over early! Sail back behind the start line, then start again." : "Start! Cross the line and race.");
     }
@@ -601,6 +634,7 @@ export class Game {
 
     if (dt > 0) this.emitEffects(dt, hBow, fx, fz, rx, rz);
     this.spray.update(dt, this.waterHeight, (x, z) => this.foam.emit({ x, z, vx: 0, vz: 0, size: 0.7, strength: 0.9, maxLife: 0.25 }));
+    this.fleet?.updateVisuals(t, dt, this.waterHeight, this.foam, this.camera.position.x, this.camera.position.z);
     this.foam.update(this.renderer, b.x, b.z, dt, t);
     this.ocean.material.uniforms.uFoam.value = this.foam.texture;
     this.foam.originUniform(this.ocean.material.uniforms.uFoamOrigin.value);
@@ -775,6 +809,7 @@ export class Game {
         started: cs.started,
         index: cs.nextIndex,
         total: cs.total,
+        standings: this.fleet ? this.fleet.standings(this.course, b.x, b.z) : [],
       },
       message: this.messageTimer > 0 ? this.message : "",
       hint: this.hint(twa, mainState, jibState),
@@ -801,6 +836,11 @@ export class Game {
       return `The ${main === "stalled" ? "mainsail" : "jib"} is stalled: ease out (${main === "stalled" ? "S" : "↓"}) until it just stops flapping.`;
     return "Sails are drawing well. Ease until the edge starts to flap, then trim in a little.";
   }
+}
+
+/** 1st, 2nd, 3rd, 4th... */
+export function ordinal(n: number) {
+  return n === 1 ? "1st" : n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`;
 }
 
 /** m:ss for messages. */
