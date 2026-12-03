@@ -103,6 +103,29 @@ describe("yacht physics", () => {
     expect(s.u / KNOT).toBeLessThan(7.5);
   });
 
+  it("turns steadily under motor instead of spinning, ahead and astern", () => {
+    for (const throttle of [1, 0.3, -1]) {
+      const s = createBoatState();
+      const c: BoatControls = { rudder: 0.6, mainSheet: 1, jibSheet: 1, throttle, motorOn: true, mainHoist: 0, jibHoist: 0 };
+      let maxYawRate = 0;
+      for (let t = 0; t < 30; t += 1 / 120) {
+        stepBoat(FIRST_25, s, c, 0, 6, 1 / 120);
+        maxYawRate = Math.max(maxYawRate, Math.abs(s.yawRate));
+      }
+      // A 25-footer turns in about one or two boat lengths, never faster than ~25°/s.
+      expect(maxYawRate / DEG).toBeLessThan(25);
+      expect(maxYawRate / DEG).toBeGreaterThan(5);
+    }
+  });
+
+  it("does not spin going astern with the rudder centred", () => {
+    const s = createBoatState(0, 0, 0.3);
+    const c: BoatControls = { rudder: 0, mainSheet: 1, jibSheet: 1, throttle: -1, motorOn: true, mainHoist: 0, jibHoist: 0 };
+    for (let t = 0; t < 30; t += 1 / 120) stepBoat(FIRST_25, s, c, 0, 6, 1 / 120);
+    expect(Math.abs(s.yawRate) / DEG).toBeLessThan(3);
+    expect(s.u / KNOT).toBeGreaterThan(-6.5);
+  });
+
   it("a gennaker makes the boat faster on a broad reach", () => {
     const plain = sailSteady(135, 12).speedKn;
     const genn = sailSteady(135, 12, 90, true, { gennakerHoist: 1, jibHoist: 0 }).speedKn;

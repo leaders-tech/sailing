@@ -13,6 +13,9 @@ import type { SailSpec, YachtSpec } from "./yachts";
 const RHO_AIR = 1.2;
 const RHO_WATER = 1025;
 const G = 9.81;
+/** Propeller disc area (m², about a 33 cm prop) and the share of its jet that hits the rudder. */
+const PROP_DISC_AREA = 0.085;
+const WASH_ON_RUDDER = 0.35;
 
 export interface BoatControls {
   /** Rudder angle in radians, positive turns the boat to starboard (clockwise). */
@@ -210,7 +213,8 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   const friction = 0.5 * RHO_WATER * spec.wettedArea * 0.0042 * s.u * Math.abs(s.u);
   const waveDrag = 7.3 * Math.pow(froude, 6) * m * G * Math.sign(s.u);
   const heelDrag = 1 + 0.6 * Math.sin(Math.abs(s.heel)); // heeled hulls drag more
-  let fwd = sail.forward - (friction + waveDrag) * heelDrag + (extras.waveForce ?? 0);
+  const asternDrag = s.u < 0 ? 2.5 : 1; // a blunt transom pushes a lot of water going backwards
+  let fwd = sail.forward - (friction + waveDrag) * heelDrag * asternDrag + (extras.waveForce ?? 0);
 
   // Keel: lifting foil against leeway, plus cross-flow drag that matters at low speed.
   const keelAngle = Math.atan2(s.v, Math.max(Math.abs(s.u), 0.3));
@@ -223,18 +227,22 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   let side = sail.side + keelLift + crossFlow - 60 * s.v;
   fwd -= Math.abs(keelLift) * Math.abs(Math.sin(keelAoa)) * 0.25; // induced drag from leeway
 
-  // Motor thrust, with prop wash that lets the rudder work at low speed.
-  let washQ = 0;
+  // Motor thrust. Going ahead, the propeller blows water over the rudder (prop wash), so the
+  // rudder still steers at low speed. Wash speed² comes from actuator-disc theory (T = ½ρA·Vw²)
+  // with only part of the rudder in the jet. Going astern the jet points away from the rudder.
+  let washV2 = 0;
   if (c.motorOn) {
     const thrust = clamp(c.throttle, -1, 1) * spec.motorThrust * (c.throttle < 0 ? 0.6 : 1);
     fwd += thrust;
-    washQ = Math.abs(thrust) * 0.004;
+    if (thrust > 0) washV2 = ((2 * thrust) / (RHO_WATER * PROP_DISC_AREA)) * WASH_ON_RUDDER;
   }
 
   // Rudder.
   const rudderLocalV = s.v + s.yawRate * spec.rudderX;
-  const flowAngle = Math.atan2(rudderLocalV, Math.max(Math.abs(s.u), 0.3));
   const direction = s.u >= -0.05 ? 1 : -1;
+  // The prop wash adds straight-back flow over the rudder, which makes the side-slip angle smaller.
+  const axialFlow = direction > 0 ? Math.sqrt(s.u * s.u + washV2) : Math.abs(s.u);
+  const flowAngle = Math.atan2(rudderLocalV, Math.max(axialFlow, 0.3));
   const rudderStall = 24 * DEG;
   const rudderAoa = clamp(c.rudder * direction + flowAngle, -rudderStall * 1.3, rudderStall * 1.3);
   const rudderCl = 4.0 * Math.sin(clamp(rudderAoa, -rudderStall, rudderStall)) * (Math.abs(rudderAoa) > rudderStall ? 0.65 : 1);
@@ -242,7 +250,7 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   // with strong weather helm the boat rounds up into the wind (a broach).
   const absHeel = Math.abs(s.heel);
   const rudderGrip = Math.cos(absHeel) ** 2 * (1 - 0.7 * smoothstep(32 * DEG, 55 * DEG, absHeel));
-  const rudderQ = 0.5 * RHO_WATER * spec.rudderArea * (speed * speed + washQ * 40) * rudderGrip;
+  const rudderQ = 0.5 * RHO_WATER * spec.rudderArea * (speed * speed + washV2) * rudderGrip;
   const rudderSide = -rudderQ * rudderCl * direction;
   side += rudderSide;
   fwd -= Math.abs(rudderSide) * Math.abs(Math.sin(c.rudder)) * 0.5;
