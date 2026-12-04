@@ -1,4 +1,4 @@
-"""Handle the boat shop endpoints: wallet state, buying and choosing boats, and solo race rewards.
+"""Handle the boat shop endpoints: wallet state, buying and choosing boats, boat colours, and solo race rewards.
 
 Edit this file when shop rules or shop endpoints change.
 Copy the route pattern here when you add another endpoint group backed by backend/db code.
@@ -12,8 +12,9 @@ from aiohttp import web
 
 from backend.app_keys import DB
 from backend.auth.access import require_user
-from backend.db.players import add_coins, buy_boat, get_profile, select_boat
+from backend.db.players import add_coins, buy_boat, get_profile, select_boat, set_colors
 from backend.game.boats import BOAT_PRICES, is_known_boat
+from backend.game.colors import clean_color
 from backend.game.rewards import coins_for_place
 from backend.http.json_api import AppError, ok, read_json
 from backend.http.middleware import require_allowed_origin
@@ -26,7 +27,7 @@ MAX_SOLO_BOATS = 4
 
 
 def _public(profile: dict[str, object]) -> dict[str, object]:
-    return {"coins": profile["coins"], "selected": profile["selected"], "owned": profile["owned"]}
+    return {"coins": profile["coins"], "selected": profile["selected"], "owned": profile["owned"], "colors": profile["colors"]}
 
 
 async def shop_state(request: web.Request) -> web.Response:
@@ -67,6 +68,22 @@ async def shop_select(request: web.Request) -> web.Response:
     return ok({"wallet": _public(await get_profile(db, user["id"]))})
 
 
+async def shop_colors(request: web.Request) -> web.Response:
+    """Save the boat colours: {"hull": "#rrggbb" | null, "sail": "#rrggbb" | null}."""
+    require_allowed_origin(request)
+    user = require_user(request)
+    payload = await read_json(request)
+    colors = {}
+    for key in ("hull", "sail"):
+        raw = payload.get(key)
+        colors[key] = clean_color(raw)
+        if raw is not None and colors[key] is None:
+            raise AppError(400, "bad_request", "Colours must look like #1a2b3c.")
+    db = request.app[DB]
+    await set_colors(db, user["id"], colors["hull"], colors["sail"])
+    return ok({"wallet": _public(await get_profile(db, user["id"]))})
+
+
 async def shop_race_reward(request: web.Request) -> web.Response:
     """Pay coins for a finished solo race (alone or against bots). Multiplayer races pay in the room."""
     require_allowed_origin(request)
@@ -96,3 +113,4 @@ def setup_shop_routes(app: web.Application) -> None:
     app.router.add_post("/api/shop/buy", shop_buy)
     app.router.add_post("/api/shop/select", shop_select)
     app.router.add_post("/api/shop/race-reward", shop_race_reward)
+    app.router.add_post("/api/shop/colors", shop_colors)

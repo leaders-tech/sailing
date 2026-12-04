@@ -297,6 +297,12 @@ export function gennakerGeometry(spec: YachtSpec): GennakerGeometry {
   };
 }
 
+/** Paint for one boat, as 0xRRGGBB numbers. Missing = the yacht's own colours (white sails). */
+export interface BoatLook {
+  hull?: number;
+  sail?: number;
+}
+
 export class YachtModel {
   group = new THREE.Group();
   spec: YachtSpec;
@@ -316,9 +322,10 @@ export class YachtModel {
   private deckY: number;
   private disposables: { dispose(): void }[] = [];
 
-  /** `hullColor` paints this boat differently from the spec (used for the race bots). */
-  constructor(spec: YachtSpec, hullColor?: number) {
+  /** `look` paints this boat differently from the spec: the player's chosen colours, or a bot's crew colour. */
+  constructor(spec: YachtSpec, look: BoatLook = {}) {
     this.spec = spec;
+    const hullColor = look.hull;
     const shape = hullShape(spec);
     const deckAtMast = shape.sheer(0.5 - spec.mastX / spec.loa);
     this.deckY = deckAtMast;
@@ -342,7 +349,7 @@ export class YachtModel {
     const glassMat = new THREE.MeshStandardMaterial({ color: 0x0b1722, roughness: 0.05, metalness: 0.3 });
     // Sailcloth: soft sheen at grazing angles, like woven fabric.
     const sailMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf1eee4,
+      color: look.sail ?? 0xf1eee4,
       roughness: 0.8,
       sheen: 0.6,
       sheenRoughness: 0.5,

@@ -97,3 +97,24 @@ async def test_solo_race_reward_rules(client, create_user, auth_headers) -> None
     # A second claim straight away is refused.
     again = await client.post("/api/shop/race-reward", json={"place": 1, "boats": 4, "seconds": 600}, headers=auth_headers)
     assert again.status == 429
+
+
+@pytest.mark.asyncio
+async def test_boat_colors_are_saved_and_checked(client, create_user, auth_headers) -> None:
+    await _login_new(client, create_user, auth_headers, "painter")
+    state = await client.post("/api/shop/state", json={}, headers=auth_headers)
+    assert (await state.json())["data"]["wallet"]["colors"] == {"hull": None, "sail": None}
+
+    saved = await client.post("/api/shop/colors", json={"hull": "#D9467A", "sail": "#202020"}, headers=auth_headers)
+    assert saved.status == 200
+    assert (await saved.json())["data"]["wallet"]["colors"] == {"hull": "#d9467a", "sail": "#202020"}
+
+    state = await client.post("/api/shop/state", json={}, headers=auth_headers)
+    assert (await state.json())["data"]["wallet"]["colors"]["hull"] == "#d9467a"
+
+    bad = await client.post("/api/shop/colors", json={"hull": "red; drop table", "sail": None}, headers=auth_headers)
+    assert bad.status == 400
+
+    # null goes back to the yacht's own colours.
+    reset = await client.post("/api/shop/colors", json={"hull": None, "sail": None}, headers=auth_headers)
+    assert (await reset.json())["data"]["wallet"]["colors"] == {"hull": None, "sail": None}

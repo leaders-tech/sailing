@@ -35,7 +35,7 @@ async def test_signup_logs_in_and_gives_starter_boat(client, auth_headers) -> No
     assert me.status == 200
     shop = await client.post("/api/shop/state", json={})
     wallet = (await shop.json())["data"]["wallet"]
-    assert wallet == {"coins": 0, "selected": "cruiser25", "owned": ["cruiser25"]}
+    assert wallet == {"coins": 0, "selected": "cruiser25", "owned": ["cruiser25"], "colors": {"hull": None, "sail": None}}
 
     # The new password works for a normal login too.
     login = await client.post("/api/auth/login", json={"username": "anna", "password": "sailing123"}, headers=auth_headers)

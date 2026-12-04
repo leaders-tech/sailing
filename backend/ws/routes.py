@@ -6,13 +6,17 @@ Copy the route pattern here when you add another websocket endpoint.
 Messages from the browser (all JSON objects with a "type"):
   ping                                   -> pong
   lobby.list                             -> lobby.rooms
-  room.create {name, kind, yacht}        -> room.joined (others get room.player_joined)
-  room.join {code, yacht}                -> room.joined (others get room.player_joined)
-  room.leave                             -> room.left (others get room.player_left)
-  boat.state {s, yacht}                  -> others get boat.state {id, s, yacht}
-  room.wind {dir, kn}         (host)     -> everyone gets room.wind
-  race.start                  (host)     -> everyone gets race.countdown
-  race.finish {seconds}                  -> everyone gets race.results, the finisher gets reward
+  room.create {name, kind, yacht, colors}  -> room.joined (others get room.player_joined)
+  room.join {code, yacht, colors}          -> room.joined; code may also be the room's name
+  room.leave                               -> room.left (others get room.player_left)
+  boat.state {s, yacht, colors, bots?}     -> others get boat.state {id, s, yacht, colors}
+                                              (and bots.state {s: [...]} when the host sends bots)
+  room.wind {dir, kn, mode?}    (host)     -> everyone gets room.wind
+  room.bots {bots}              (host)     -> everyone gets room.bots
+  room.reset {id | "all"}       (host)     -> each target gets room.reset {slot, all}
+  race.start                    (host)     -> everyone gets race.countdown
+  race.finish {seconds}                    -> everyone gets race.results, the finisher gets reward
+  race.bot_finish {index, seconds} (host)  -> everyone gets race.results
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from backend.db.players import add_coins
 from backend.game.rewards import coins_for_place
 from backend.http.middleware import require_allowed_origin
 from backend.http.rate_limit import RateLimiter
+from backend.game.colors import clean_colors
 from backend.ws.rooms import Player, Room, RoomError, RoomManager
 
 LOGGER = logging.getLogger("backend.ws")
@@ -79,27 +84,46 @@ async def _handle(request: web.Request, player: Player, data: dict[str, Any]) ->
         yacht = data.get("yacht")
         if isinstance(yacht, str):
             player.yacht = yacht
+        if "colors" in data:
+            player.colors = clean_colors(data.get("colors"))
         if kind == "room.create":
             await _leave(rooms, player.id)
             room = rooms.create(player, data.get("name"), data.get("kind"), now)
         else:
             old = rooms.room_of(player.id)
-            if old is not None and old.code != str(data.get("code", "")).strip().upper():
+            target = rooms.find(data.get("code"))
+            if old is not None and (target is None or old.code != target.code):
                 await _leave(rooms, player.id)
             room = rooms.join(player, data.get("code"))
         await _send(player.id, {"type": "room.joined", "you": player.id, "room": rooms.view(room, now)})
-        await _broadcast(room, {"type": "room.player_joined", "player": {"id": player.id, "name": player.name, "yacht": player.yacht}}, skip=player.id)
+        await _broadcast(room, {"type": "room.player_joined", "player": player.public()}, skip=player.id)
     elif kind == "room.leave":
         await _leave(rooms, player.id)
         await _send(player.id, {"type": "room.left"})
     elif kind == "boat.state":
-        room, state = rooms.update_state(player.id, data.get("s"), data.get("yacht"))
+        room, state = rooms.update_state(player.id, data.get("s"), data.get("yacht"), data.get("colors"))
         if rooms.tick(room, now):
             await _broadcast(room, {"type": "race.go"})
-        await _broadcast(room, {"type": "boat.state", "id": player.id, "yacht": player.yacht, "s": state}, skip=player.id)
+        message = {"type": "boat.state", "id": player.id, "yacht": player.yacht, "colors": player.colors, "s": state}
+        await _broadcast(room, message, skip=player.id)
+        if "bots" in data:
+            bots = rooms.bot_states(player.id, data.get("bots"))
+            if bots is not None:
+                await _broadcast(room, {"type": "bots.state", "s": bots}, skip=player.id)
     elif kind == "room.wind":
-        room = rooms.set_wind(player.id, data.get("dir"), data.get("kn"))
-        await _broadcast(room, {"type": "room.wind", "wind": {"dir": room.wind_dir, "kn": room.wind_kn, "seed": room.seed}})
+        room = rooms.set_wind(player.id, data.get("dir"), data.get("kn"), data.get("mode"))
+        await _broadcast(room, {"type": "room.wind", "wind": rooms.wind(room)})
+    elif kind == "room.bots":
+        room = rooms.set_bots(player.id, data.get("bots"))
+        await _broadcast(room, {"type": "room.bots", "bots": room.bots})
+    elif kind == "room.reset":
+        target = data.get("id")
+        room, targets = rooms.reset_targets(player.id, target)
+        for target_id in targets:
+            await _send(target_id, {"type": "room.reset", "slot": rooms.slot_of(room, target_id), "all": target == "all"})
+    elif kind == "race.bot_finish":
+        room = rooms.bot_finish(player.id, data.get("index"), data.get("seconds"), now)
+        await _broadcast(room, {"type": "race.results", "results": room.results, "phase": room.phase})
     elif kind == "race.start":
         room = rooms.start_race(player.id, now)
         await _broadcast(room, {"type": "race.countdown", "room": rooms.view(room, now)})

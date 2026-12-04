@@ -7,7 +7,8 @@ Edit this file to make bots smarter or sloppier. Copy it as a starting point for
 */
 
 import { Autopilot } from "./autopilot";
-import { apparentWind, createBoatState, depowerEase, idealSheet, stepBoat, type BoatControls, type BoatState, type SailForces } from "./boat";
+import { apparentWind, createBoatState, depowerEase, idealSheet, stepBoat, type BoatControls, type BoatState, type SailForces, type StepExtras } from "./boat";
+import { RIGHTING_SECONDS, rightBoat } from "./capsize";
 import { lineSide, type Course, type Line } from "./course";
 import { approach, clamp, DEG, noise1, wrapPi } from "./math";
 import type { YachtSpec } from "./yachts";
@@ -66,6 +67,7 @@ export class BotSkipper {
   private sweepMark = -1;
   private swept = 0;
   private lastAngle = 0;
+  private capsizedFor = 0;
 
   constructor(name: string, spec: YachtSpec, course: Course, x: number, z: number, heading: number, skill: BotSkill, slot: number, seed = 1) {
     this.name = name;
@@ -83,12 +85,20 @@ export class BotSkipper {
 
   /**
    * Advance the bot by `dt` seconds in the wind it feels (`windFrom` radians, `windSpeed` m/s).
-   * `waveForce` is the surfing push from the wave slope, N. Returns a mark index rounded this step,
+   * `extras` are the wave loads (surfing push, sideways push, turning moment). Returns a mark index rounded this step,
    * marks.length on finishing, or -1 (same as Course.update).
    */
-  update(windFrom: number, windSpeed: number, dt: number, time: number, waveForce = 0): number {
+  update(windFrom: number, windSpeed: number, dt: number, time: number, extras: StepExtras = {}): number {
     const b = this.boat;
     this.sinceTack += dt;
+    // A bot crew that capsized rights the boat after a few seconds, like a player holding the key.
+    if (b.capsized) {
+      this.capsizedFor += dt;
+      if (this.capsizedFor > RIGHTING_SECONDS + 1) {
+        rightBoat(b);
+        this.capsizedFor = 0;
+      }
+    }
     const heading = this.chooseHeading(windFrom, time);
     // Only hand the new course to the pilot when it really changed, so its I term is not reset.
     if (Math.abs(wrapPi(heading - this.pilot.target)) > 0.5 * DEG) this.pilot.target = wrapPi(heading);
@@ -106,7 +116,7 @@ export class BotSkipper {
       } else {
         this.controls.rudder = this.pilot.steer(b.heading, b.yawRate, Math.hypot(b.u, b.v), this.controls.rudder, PHYSICS_DT);
       }
-      this.forces = stepBoat(this.spec, b, this.controls, windFrom, windSpeed, PHYSICS_DT, { waveForce });
+      this.forces = stepBoat(this.spec, b, this.controls, windFrom, windSpeed, PHYSICS_DT, extras);
       this.accumulator -= PHYSICS_DT;
     }
     return this.course.update(b.x, b.z, dt);
