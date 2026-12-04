@@ -8,6 +8,7 @@ Body frame: f = forward, r = starboard (right). Heel > 0 means starboard side do
 */
 
 import { clamp, DEG, lerp, smoothstep, wrapPi } from "./math";
+import { rollGyradius } from "./hull";
 import type { SailSpec, YachtSpec } from "./yachts";
 
 const RHO_AIR = 1.2;
@@ -16,6 +17,8 @@ const G = 9.81;
 /** Propeller disc area (m², about a 33 cm prop) and the share of its jet that hits the rudder. */
 const PROP_DISC_AREA = 0.085;
 const WASH_ON_RUDDER = 0.28;
+/** Lift slope of a soft sail, per radian of angle of attack (used for the sails' roll damping). */
+const SAIL_LIFT_SLOPE = 2.5;
 
 export interface BoatControls {
   /** Rudder angle in radians, positive turns the boat to starboard (clockwise). */
@@ -218,6 +221,28 @@ export function depowerEase(spec: YachtSpec, heel: number): number {
   return clamp((Math.abs(heel) - (spec.depowerHeelDeg ?? 22) * DEG) / (15 * DEG), 0, 1) * 0.35;
 }
 
+/**
+ * Roll damping from the sails, N·m·s/rad. When the boat rolls, the sails swing sideways through the
+ * air high above the deck, which changes their angle of attack and makes a force against the roll,
+ * like a huge paddle. That is why a yacht with its sails up rolls far less than one under motor.
+ * From thin-airfoil theory: 1/2 rho_air V_aw (dCL/dalpha) sum(area * lever^2).
+ */
+export function sailRollDamping(spec: YachtSpec, c: Pick<BoatControls, "mainHoist" | "jibHoist" | "gennakerHoist">, awSpeed: number): number {
+  const lever = (sail: SailSpec, hoist: number) => sail.area * clamp(hoist, 0, 1) * (sail.ceHeight + 0.7) ** 2;
+  const sum = lever(spec.main, c.mainHoist ?? 1) + lever(spec.jib, c.jibHoist ?? 1) + lever(spec.gennaker, c.gennakerHoist ?? 0);
+  return 0.5 * RHO_AIR * SAIL_LIFT_SLOPE * Math.max(0, awSpeed) * sum;
+}
+
+/**
+ * Water's roll damping on the hull and keel, N·m·s/rad, as a share of critical damping: a little
+ * at rest, more with speed (the keel works like a wing against the roll).
+ */
+export function hullRollDamping(spec: YachtSpec, speed: number): number {
+  const stiffness = spec.mass * G * (rightingArm(spec, 10 * DEG) / Math.sin(10 * DEG));
+  const inertia = spec.mass * rollGyradius(spec) ** 2;
+  return 2 * (0.12 + 0.025 * Math.min(Math.abs(speed), 8)) * Math.sqrt(stiffness * inertia);
+}
+
 export interface StepExtras {
   /** Extra forward force from wave slopes (surfing), N. */
   waveForce?: number;
@@ -371,12 +396,13 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   const yawMoment = rudderSide * spec.rudderX + sail.yawMoment + heelHelm * wet + keelMoment + yawDamp + (extras.waveYaw ?? 0) * wet;
 
   // Heel.
-  // Roll inertia: a catamaran's weight sits out in its hulls.
-  const rollRadius = spec.hulls === 2 ? (spec.hullSpacing ?? spec.beam) / 2 : 1.3;
-  const ix = m * rollRadius * rollRadius;
+  // Roll inertia from the hull, keel and tall rig, plus water that rolls with the hull (added mass).
+  const ix = m * rollGyradius(spec) ** 2 * (1 + 0.15 * wet);
   // Form stability comes from the water, so a hull in the air has none (weight still hangs below).
   const righting = m * G * rightingArm(spec, s.heel) * (0.15 + 0.85 * wet);
-  const heelDamp = -(4500 + 1500 * speed) * s.heelRate * (0.1 + 0.9 * wet);
+  // Damping: water on the hull and keel, and the sails swinging through the air.
+  const rollDamping = hullRollDamping(spec, speed) * (0.1 + 0.9 * wet) + sailRollDamping(spec, c, sail.apparent.speed);
+  const heelDamp = -rollDamping * s.heelRate;
   const heelAcc = (sail.heelMoment - righting + heelDamp) / ix;
 
   // Integrate (semi-implicit Euler). Added mass makes the boat slower to accelerate sideways.

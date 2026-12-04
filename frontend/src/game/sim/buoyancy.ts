@@ -11,7 +11,7 @@ and an extra bow-down moment from the sails lets a pressed catamaran bury its bo
 Edit this file to change how the boat floats. Copy its test file when adding another hull model.
 */
 
-import { hullBottomAt, hullOffsets, hullShape } from "./hull";
+import { hullBottomAt, hullOffsets, hullPressureDepth, hullShape, pitchGyradius, rollGyradius } from "./hull";
 import type { YachtSpec } from "./yachts";
 
 const RHO = 1025;
@@ -101,6 +101,10 @@ export class Hydrostatics {
   private pitchDamp: number;
   private rollDamp: number;
   private rollStiffness: number;
+  /** Depth at which the hull feels the waves (short chop fades with depth), m. */
+  readonly pressureDepth: number;
+  /** Scales the wave roll moment so a long wave tilts the hull by its own slope (see constructor). */
+  private waveRollGain: number;
   private sampleX: Float64Array;
   private sampleZ: Float64Array;
   private water: Float64Array;
@@ -109,6 +113,7 @@ export class Hydrostatics {
   constructor(spec: YachtSpec, columns = buildHullColumns(spec)) {
     this.columns = columns;
     this.mass = spec.mass;
+    this.pressureDepth = hullPressureDepth(spec);
     const n = columns.length;
     this.sampleX = new Float64Array(n);
     this.sampleZ = new Float64Array(n);
@@ -133,19 +138,27 @@ export class Hydrostatics {
         wpPitch += c.area * (c.z - this.cgZ) ** 2;
       }
     }
+    let wpRoll = 0;
+    for (const c of columns) if (c.bottom < 0 && c.top > 0) wpRoll += c.area * c.x * c.x;
     const kHeave = this.rho * G * wpArea;
     const kPitch = this.rho * G * wpPitch;
-    // Added mass: water that moves with the hull. It only exists while the hull is wet, so a hull
-    // thrown clear of a crest is just its own mass and falls with full gravity.
-    this.addedHeaveMass = spec.mass * 0.8;
-    this.pitchInertia = spec.mass * (0.27 * spec.loa) ** 2;
-    this.addedPitchInertia = this.pitchInertia * 0.6;
-    this.rollInertia = spec.mass * (0.36 * spec.beam) ** 2 * 1.3;
+    // Real inertia: mass x radius of gyration squared, with the tall rig included, so a big yacht
+    // pitches and rolls slowly. Added mass: water that moves with the hull. It only exists while
+    // the hull is wet, so a hull thrown clear of a crest is just its own mass and falls with full gravity.
+    this.addedHeaveMass = spec.mass * 1.0;
+    this.pitchInertia = spec.mass * pitchGyradius(spec) ** 2;
+    this.addedPitchInertia = this.pitchInertia * 0.8;
+    this.rollInertia = spec.mass * rollGyradius(spec) ** 2 * 1.15;
     this.rollStiffness = spec.mass * G * spec.gm;
-    // Light damping (fractions of critical) so the hull answers the waves quickly.
-    this.heaveDamp = 2 * 0.3 * Math.sqrt(kHeave * (spec.mass + this.addedHeaveMass));
-    this.pitchDamp = 2 * 0.24 * Math.sqrt(kPitch * (this.pitchInertia + this.addedPitchInertia));
-    this.rollDamp = 2 * 0.22 * Math.sqrt(this.rollStiffness * this.rollInertia);
+    // The column model turns a sloping sea into a roll moment through the waterplane (stiffness
+    // rho g I_wp = m g BM), but a floating hull in a long wave only lines up with the wave's slope
+    // (moment m g GM x slope). Scale the moment down to that; never up.
+    this.waveRollGain = Math.min(1, this.rollStiffness / Math.max(1e-6, this.rho * G * wpRoll));
+    // Damping (fractions of critical): a hull makes waves as it heaves and pitches, which takes a
+    // lot of energy out. Roll damping on its own is small; the sails add much more (see step).
+    this.heaveDamp = 2 * 0.4 * Math.sqrt(kHeave * (spec.mass + this.addedHeaveMass));
+    this.pitchDamp = 2 * 0.4 * Math.sqrt(kPitch * (this.pitchInertia + this.addedPitchInertia));
+    this.rollDamp = 2 * 0.15 * Math.sqrt(this.rollStiffness * this.rollInertia);
     let lever = 0;
     for (const c of columns) lever += c.area * (c.z - this.cgZ) ** 2;
     this.pitchLever = lever;
@@ -220,8 +233,10 @@ export class Hydrostatics {
 
   /**
    * Advance the float motion by dt seconds. Samples the water once, then integrates in small steps.
-   * `waterHeight(x, z)` gives the sea surface height at a world point. `extraPitch` is an outside
-   * pitch moment, N·m, bow-up positive (the sails' drive pushes the bow down).
+   * `waterHeight(x, z, depth)` gives the sea surface height at a world point, as felt at `depth`
+   * below the surface (WaveSet.pressureHeightAt); a plain (x, z) function works too. `extraPitch` is an outside
+   * pitch moment, N·m, bow-up positive (the sails' drive pushes the bow down). `rigRollDamping` is
+   * extra roll damping from the sails, N·m·s/rad (boat.ts sailRollDamping).
    */
   step(
     state: FloatState,
@@ -229,9 +244,10 @@ export class Hydrostatics {
     x: number,
     z: number,
     heading: number,
-    waterHeight: (x: number, z: number) => number,
+    waterHeight: (x: number, z: number, depth: number) => number,
     dt: number,
     extraPitch = 0,
+    rigRollDamping = 0,
   ) {
     const { xs, zs } = this.samplePoints(state, heel, x, z, heading);
     const water = this.water;
@@ -240,7 +256,7 @@ export class Hydrostatics {
     let areaSum = 0;
     let slope = 0;
     for (let i = 0; i < water.length; i++) {
-      water[i] = waterHeight(xs[i], zs[i]);
+      water[i] = waterHeight(xs[i], zs[i], this.pressureDepth);
       mean += water[i] * cols[i].area;
       areaSum += cols[i].area;
     }
@@ -281,7 +297,7 @@ export class Hydrostatics {
       // The sails' push only tips the hull while the water holds it back.
       const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag + extraPitch * Math.min(1, wetness)) / pitchInertia;
       const rollAcc =
-        (wet.rollMoment - calm.rollMoment - this.rollStiffness * state.roll - this.rollDamp * state.rollVel) / this.rollInertia;
+        ((wet.rollMoment - calm.rollMoment) * this.waveRollGain - this.rollStiffness * state.roll - (this.rollDamp + rigRollDamping) * state.rollVel) / this.rollInertia;
       // A hull that was flying and touches the water again has landed: remember how hard.
       if (state.wet < 0.15 && wetness >= 0.15) state.landing = Math.max(state.landing, waterVel - state.heaveVel);
       state.wet = Math.min(1, wetness);

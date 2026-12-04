@@ -55,3 +55,27 @@ export function hullBottomAt(shape: HullShape, s: number, u: number): number {
   const t = Math.pow(Math.max(0, 1 - Math.min(1, Math.abs(u))), 1 / 2.6);
   return sectionPoint(shape, s, t).y;
 }
+
+/**
+ * Roll radius of gyration, m (inertia = mass x radius^2). The hull and keel give about a third of
+ * the beam; the tall mast and sails high above add a lot, so a big yacht rolls slowly. A
+ * catamaran's weight also sits out in its two hulls.
+ */
+export function rollGyradius(spec: YachtSpec): number {
+  const hull = spec.hulls === 2 ? (spec.hullSpacing ?? spec.beam * 0.8) / 2 : 0.36 * spec.beam;
+  const rig = 0.25 * spec.main.ceHeight;
+  return Math.hypot(hull, rig);
+}
+
+/** Pitch radius of gyration, m: about a quarter of the length, plus the rig. */
+export function pitchGyradius(spec: YachtSpec): number {
+  return Math.hypot(0.27 * spec.loa, 0.22 * spec.main.ceHeight);
+}
+
+/**
+ * Depth at which the hull "feels" the waves, m: about half the depth of the hull body below the
+ * waterline. Wave pressure fades with depth, so short chop hardly moves a deep hull (waves.ts).
+ */
+export function hullPressureDepth(spec: YachtSpec): number {
+  return 0.06 + 0.5 * (spec.hullDepth ?? 0.42);
+}

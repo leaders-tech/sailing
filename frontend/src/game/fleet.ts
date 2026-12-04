@@ -10,6 +10,7 @@ import * as THREE from "three";
 import type { FoamField } from "./render/foam";
 import { YachtModel } from "./render/yachtModel";
 import type { RemoteState } from "./remoteFleet";
+import { sailRollDamping } from "./sim/boat";
 import { BOT_SKILLS, BotSkipper, type BotEntry } from "./sim/bot";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { Course } from "./sim/course";
@@ -127,7 +128,7 @@ export class Fleet {
   }
 
   /** Physics and tactics for every bot. Returns the bots that finished this step. */
-  simulate(wind: WindField, time: number, dt: number, waterHeight: (x: number, z: number) => number): BotFinish[] {
+  simulate(wind: WindField, time: number, dt: number, waterHeight: (x: number, z: number, depth?: number) => number): BotFinish[] {
     const finished: BotFinish[] = [];
     const waveTravel = wind.baseDir + Math.PI;
     this.bots.forEach((bot, index) => {
@@ -211,11 +212,14 @@ export class Fleet {
   }
 
   /** Float, pose, and animate every bot, and draw a small wake near the camera. */
-  updateVisuals(time: number, dt: number, waterHeight: (x: number, z: number) => number, foam: FoamField, camX: number, camZ: number) {
+  updateVisuals(time: number, dt: number, waterHeight: (x: number, z: number, depth?: number) => number, foam: FoamField, camX: number, camZ: number) {
     for (const bot of this.bots) {
       const s = bot.skipper;
       const b = s.boat;
-      if (dt > 0) bot.hydro.step(bot.float, b.heel, b.x, b.z, b.heading, waterHeight, dt);
+      if (dt > 0) {
+        const rigDamping = sailRollDamping(bot.spec, s.controls, s.forces?.apparent.speed ?? 0);
+        bot.hydro.step(bot.float, b.heel, b.x, b.z, b.heading, waterHeight, dt, 0, rigDamping);
+      }
       const g = bot.model.group;
       g.position.set(b.x, bot.float.heave, b.z);
       g.rotation.set(bot.float.pitch, -b.heading, -(b.heel + bot.float.roll), "YXZ");

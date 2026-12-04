@@ -1,7 +1,8 @@
 /*
 Ocean wave set (sum of Gerstner waves) shared by the GPU ocean shader and CPU physics.
-Edit this file to change sea state or wave shapes. The shader in render/ocean.ts must use
-the same formula, so change both together.
+Wave heights and lengths follow the wind like a real wind sea (Pierson-Moskowitz spectrum, limited
+by a 200 km fetch), plus a low swell. Edit this file to change sea state or wave shapes. The shader in
+render/ocean.ts must use the same formula, so change both together.
 */
 
 import { DEG } from "./math";
@@ -9,10 +10,16 @@ import { DEG } from "./math";
 export const WAVE_COUNT = 16;
 const GRAVITY = 9.81;
 /** Longest and shortest wavelength in the set, m. Shorter ripples are drawn only in the shader. */
-const LONGEST = 74;
-const SHORTEST = 2.6;
-/** Root-mean-square wave amplitude at sea state 1, m (sets how tall the sea looks). */
-const RMS_AMP = 0.57;
+const LONGEST = 240;
+const SHORTEST = 2.2;
+/**
+ * Fetch: how far the wind has blown over open water, m. 200 km is a coastal sea (like the Baltic).
+ * A short fetch stops a strong wind from building the huge waves of the open ocean.
+ */
+const FETCH = 200_000;
+/** A low, long swell from far away is almost always there, even with no wind. */
+const SWELL_HS = 0.3;
+const SWELL_PERIOD = 10;
 
 export interface Wave {
   dirX: number;
@@ -36,51 +43,108 @@ function mulberry32(seed: number) {
   };
 }
 
+/**
+ * Significant wave height (mean of the highest third of the waves), m, of a wind sea.
+ * Fully grown sea (Pierson-Moskowitz): Hs = 0.0247 U^2. Limited by the fetch (JONSWAP):
+ * Hs = 0.0016 U sqrt(F / g). The smaller one wins (blended smoothly). U = wind at 10 m, m/s.
+ */
+export function windSeaHeight(windSpeed: number): number {
+  const u = Math.max(0, windSpeed);
+  if (u < 0.01) return 0;
+  const grown = 0.0247 * u * u;
+  const fetchLimited = 0.0016 * u * Math.sqrt(FETCH / GRAVITY);
+  return Math.pow(Math.pow(grown, -4) + Math.pow(fetchLimited, -4), -0.25);
+}
+
+/** Peak period of the wind sea, s: the period of the waves that carry the most energy. */
+export function windSeaPeriod(windSpeed: number): number {
+  const u = Math.max(0.5, windSpeed);
+  const grown = 0.785 * u;
+  const fetchLimited = (u / (3.5 * GRAVITY)) * Math.pow((GRAVITY * FETCH) / (u * u), 0.33);
+  return Math.min(grown, fetchLimited);
+}
+
 export class WaveSet {
   waves: Wave[] = [];
-  /** Multiplier for wave height. About 1 at 12 knots of wind. */
+  /** Wind speed the sea has grown for, m/s. */
+  windSpeed = 6;
+  /** Rough "how wild is the sea" index for foam and spray (1 at about 12 knots, MAX_SEA_STATE in a storm). */
   seaState = 1;
+  /** Significant wave height of the whole sea (wind sea + swell), m. */
+  hs = 0;
+  /** Each wave's share of the wind sea spectrum (fixed), and its swell share. */
+  private windShare: number[] = [];
+  private swellShare: number[] = [];
+  private tmp = { x: 0, y: 0, z: 0 };
 
-  constructor(windFromDir: number, seaState = 1, seed = 7) {
-    this.seaState = seaState;
+  constructor(windFromDir: number, windSpeed = 6, seed = 7) {
     this.build(windFromDir, seed);
+    this.setWind(windSpeed);
   }
 
   build(windFromDir: number, seed = 7) {
-    // Waves travel downwind: toward windFromDir + PI. Wavelengths, directions, and phases are
-    // spread at random around that, so the sea does not repeat. Short waves spread wider.
+    // Waves travel downwind: toward windFromDir + PI. Wavelengths are spread evenly on a log scale
+    // with some randomness, directions and phases at random, so the sea does not repeat.
+    // Short waves spread wider. Heights come from the wind (setWind).
     const rand = mulberry32(seed);
     const travel = windFromDir + Math.PI;
     const raw: Wave[] = [];
-    let energy = 0;
     for (let i = 0; i < WAVE_COUNT; i++) {
       const f = i / (WAVE_COUNT - 1);
-      const lambda = LONGEST * Math.pow(SHORTEST / LONGEST, f) * (0.88 + 0.24 * rand());
-      const spread = (16 + 58 * f) * DEG;
+      const lambda = LONGEST * Math.pow(SHORTEST / LONGEST, f) * (0.9 + 0.2 * rand());
+      const spread = (24 + 50 * f) * DEG;
       const angle = travel + (rand() * 2 - 1) * spread;
       const k = (2 * Math.PI) / lambda;
-      const amp = lambda * (0.0075 - 0.0025 * f) * (0.75 + 0.5 * rand());
-      energy += amp * amp;
-      raw.push({ dirX: Math.sin(angle), dirZ: -Math.cos(angle), k, amp, q: 0, omega: Math.sqrt(GRAVITY * k), phase: rand() * Math.PI * 2 });
+      raw.push({ dirX: Math.sin(angle), dirZ: -Math.cos(angle), k, amp: 0, q: 0, omega: Math.sqrt(GRAVITY * k), phase: rand() * Math.PI * 2 });
     }
-    const scale = (RMS_AMP * this.seaState) / Math.sqrt(energy);
-    for (const w of raw) w.amp *= scale;
     this.waves = raw;
-    this.updateSteepness();
+    if (this.windShare.length) this.setWind(this.windSpeed);
   }
 
-  setSeaState(seaState: number) {
-    const ratio = seaState / this.seaState;
-    this.seaState = seaState;
-    for (const w of this.waves) w.amp *= ratio;
+  /**
+   * Grow the sea for a wind speed (m/s). Each wave gets the energy of its slice of the
+   * Pierson-Moskowitz spectrum S(w) ~ w^-5 exp(-1.25 (wp/w)^4), scaled so the whole set has the
+   * significant height windSeaHeight. A small swell is added to the long waves.
+   */
+  setWind(windSpeed: number) {
+    this.windSpeed = Math.max(0, windSpeed);
+    this.seaState = seaStateForWind(this.windSpeed);
+    const wp = (2 * Math.PI) / windSeaPeriod(this.windSpeed);
+    const ws = (2 * Math.PI) / SWELL_PERIOD;
+    // Waves are evenly spaced in log(w), so each one stands for a frequency band about w wide.
+    let windSum = 0;
+    let swellSum = 0;
+    this.windShare = this.waves.map((w) => {
+      const e = Math.pow(w.omega, -4) * Math.exp(-1.25 * Math.pow(wp / w.omega, 4));
+      windSum += e;
+      return e;
+    });
+    this.swellShare = this.waves.map((w) => {
+      const e = Math.exp(-Math.pow(Math.log(w.omega / ws) / 0.18, 2));
+      swellSum += e;
+      return e;
+    });
+    // Variance of the surface = Hs^2 / 16 = sum of amp^2 / 2.
+    const windVar = (windSeaHeight(this.windSpeed) / 4) ** 2;
+    const swellVar = (SWELL_HS / 4) ** 2;
+    let total = 0;
+    this.waves.forEach((w, i) => {
+      const variance = (windVar * this.windShare[i]) / (windSum || 1) + (swellVar * this.swellShare[i]) / (swellSum || 1);
+      w.amp = Math.sqrt(2 * variance);
+      total += variance;
+    });
+    this.hs = 4 * Math.sqrt(total);
     this.updateSteepness();
   }
 
   private updateSteepness() {
-    // Choppier crests in stronger wind (sharp, steep crests in a storm), but never loops
-    // (sum of q*k*amp stays below 1).
-    const total = Math.min(0.92, 0.45 + this.seaState * 0.2);
-    for (const w of this.waves) w.q = total / (w.k * w.amp * WAVE_COUNT);
+    // Gerstner "choppiness": crests get sharper and troughs flatter. Sharper in a storm, but the
+    // sum of q*k*amp stays below 1, so a crest never loops over itself.
+    const limit = Math.min(0.9, 0.5 + this.seaState * 0.1);
+    let slope = 0;
+    for (const w of this.waves) slope += w.k * w.amp;
+    const q = Math.min(1, limit / Math.max(1e-6, slope));
+    for (const w of this.waves) w.q = q;
   }
 
   /** Gerstner displacement of a surface point that starts at (x, z). */
@@ -102,7 +166,7 @@ export class WaveSet {
 
   /** Water surface height at world (x, z). Undoes the sideways Gerstner shift by iteration. */
   heightAt(x: number, z: number, t: number): number {
-    const d = { x: 0, y: 0, z: 0 };
+    const d = this.tmp;
     let px = x;
     let pz = z;
     for (let i = 0; i < 3; i++) {
@@ -114,6 +178,29 @@ export class WaveSet {
     return d.y;
   }
 
+  /**
+   * Water level a hull "feels" at world (x, z): the wave pressure fades with depth like exp(-k * depth)
+   * (short waves are only a skin on the sea), so a deep hull hardly feels the short chop.
+   * `depth` = 0 gives heightAt.
+   */
+  pressureHeightAt(x: number, z: number, t: number, depth: number): number {
+    if (depth <= 0) return this.heightAt(x, z, t);
+    const d = this.tmp;
+    let px = x;
+    let pz = z;
+    for (let i = 0; i < 3; i++) {
+      this.displace(px, pz, t, d);
+      px = x - d.x;
+      pz = z - d.z;
+    }
+    let y = 0;
+    for (const w of this.waves) {
+      const theta = w.k * (w.dirX * px + w.dirZ * pz) - w.omega * t + w.phase;
+      y += w.amp * Math.exp(-w.k * depth) * Math.sin(theta);
+    }
+    return y;
+  }
+
   /** Packs waves into two vec4 arrays for the shader. */
   toUniforms(a: Float32Array, b: Float32Array) {
     this.waves.forEach((w, i) => {
@@ -123,12 +210,12 @@ export class WaveSet {
   }
 }
 
-/** Highest sea state: a full storm (significant wave height about 8 m). */
+/** Highest sea state index: a full storm. */
 export const MAX_SEA_STATE = 5;
 
 /**
- * Sea state that roughly matches a wind speed in m/s. It grows quickly up to a fresh breeze, then
- * more slowly in a gale and a storm (the sea needs a long time and distance to build).
+ * "How wild the sea looks" index for a wind speed in m/s (whitecaps, foam streaks, spray):
+ * about 1 at 12 knots, MAX_SEA_STATE in a storm. Wave heights come from windSeaHeight instead.
  */
 export function seaStateForWind(windSpeed: number): number {
   const fresh = Math.max(0.25, windSpeed / 6.2);

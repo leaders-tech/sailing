@@ -1,6 +1,6 @@
 /*
 Wave loads on a hull: how the sea pushes a boat forward (surfing), sideways, and turns it.
-The water surface is sampled at the bow and stern, on both sides. Water higher under the stern
+The water is sampled at five stations along the hull on both sides (short waves average out). Water higher under the stern
 pushes the boat down the wave face (surfing); water sloping across the bow differently from across
 the stern turns the boat (a big following sea can slew it round: a broach). Running with the waves
 the boat stays on the same slope for longer, so the turning push is stronger downwind.
@@ -8,6 +8,7 @@ Also the slam of a hull landing after a jump. Pure TypeScript for tests and a fu
 Edit this file to tune how much waves throw boats around. Copy waveLoads for another floating object.
 */
 
+import { hullPressureDepth } from "./hull";
 import { clamp } from "./math";
 import type { YachtSpec } from "./yachts";
 
@@ -22,9 +23,13 @@ export interface WaveLoads {
   yaw: number;
 }
 
+/** Stations along the hull where the water is sampled, as fractions of half the waterline. */
+const STATIONS = [-1, -0.5, 0, 0.5, 1];
+
 /**
  * Wave loads for a boat at (x, z) with `heading` (radians clockwise from north).
  * `waveTravel` is the direction the waves run toward (radians, like a heading).
+ * `waterHeight(x, z, depth)` is the sea height felt at `depth` below the surface (or plain height).
  */
 export function waveLoads(
   spec: YachtSpec,
@@ -32,36 +37,51 @@ export function waveLoads(
   z: number,
   heading: number,
   waveTravel: number,
-  waterHeight: (x: number, z: number) => number,
+  waterHeight: (x: number, z: number, depth: number) => number,
 ): WaveLoads {
   const fx = Math.sin(heading);
   const fz = -Math.cos(heading);
   const rx = Math.cos(heading);
   const rz = Math.sin(heading);
-  // Sample far enough apart that tiny ripples average out: the hull only feels the bigger waves.
+  // Sample five stations along the hull on both sides and fit straight lines through them, so
+  // waves shorter than the hull average out: the hull only feels the bigger waves.
   const half = Math.max(2, spec.lwl * 0.44);
   const side = Math.max(1.2, spec.beam * 0.55);
-  const h = (along: number, across: number) => waterHeight(x + fx * along + rx * across, z + fz * along + rz * across);
-  const bowP = h(half, -side);
-  const bowS = h(half, side);
-  const sternP = h(-half, -side);
-  const sternS = h(-half, side);
+  const depth = hullPressureDepth(spec);
+  let sumA2 = 0;
+  let sumMean = 0;
+  let sumMeanA = 0;
+  let sumCross = 0;
+  let sumCrossA = 0;
+  for (const st of STATIONS) {
+    const a = st * half;
+    const hp = waterHeight(x + fx * a - rx * side, z + fz * a - rz * side, depth);
+    const hs = waterHeight(x + fx * a + rx * side, z + fz * a + rz * side, depth);
+    const mean = (hp + hs) / 2;
+    const cross = (hs - hp) / (2 * side);
+    sumA2 += a * a;
+    sumMean += mean;
+    sumMeanA += mean * a;
+    sumCross += cross;
+    sumCrossA += cross * a;
+  }
+  const n = STATIONS.length;
+  // Fore/aft slope of the water (+ = higher at the bow), and the sideways slope at the middle and
+  // how it changes along the hull (+ = higher to starboard, more so toward the bow).
+  const longSlope = sumMeanA / sumA2;
+  const crossSlope = sumCross / n;
+  const crossTwist = sumCrossA / sumA2;
   const weight = spec.mass * G;
 
   // Surfing: water higher at the stern than at the bow tips the boat down the face.
-  const fore = (bowP + bowS) / 2;
-  const aft = (sternP + sternS) / 2;
-  const surge = ((aft - fore) / (2 * half)) * weight * 0.55;
-
-  // Each end slides down the slope under it, toward the lower side.
-  const slopeBow = (bowS - bowP) / (2 * side);
-  const slopeStern = (sternS - sternP) / (2 * side);
-  // Running with the sea the boat sits on one slope for a long time: much stronger.
+  const surge = -longSlope * weight * 0.55;
+  // Each end slides down the slope under it, toward the lower side. Running with the sea the
+  // boat sits on one slope for a long time: much stronger.
   const following = Math.max(0, Math.cos(heading - waveTravel));
   const gain = 0.32 * (1 + 2.2 * following * following);
-  const fBow = -slopeBow * weight * 0.5 * gain;
-  const fStern = -slopeStern * weight * 0.5 * gain;
-  return { surge, sway: (fBow + fStern) * 0.5, yaw: (fBow - fStern) * half };
+  const sway = -crossSlope * weight * 0.5 * gain;
+  const yaw = -crossTwist * weight * gain * half * half;
+  return { surge, sway, yaw };
 }
 
 /**
