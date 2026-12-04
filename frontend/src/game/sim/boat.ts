@@ -55,6 +55,8 @@ export interface BoatState {
   yawRate: number; // rad/s, + = turning clockwise
   heel: number; // rad
   heelRate: number;
+  /** True after a capsize or pitchpole: the boat lies on its side until the crew rights it (capsize.ts). */
+  capsized?: boolean;
 }
 
 export interface ApparentWind {
@@ -193,15 +195,14 @@ export function computeSailForces(spec: YachtSpec, state: BoatState, controls: B
 /**
  * Righting arm GZ (m) for a heel angle. A monohull's stability fades and vanishes near 125°.
  * A catamaran is very stiff until the windward hull lifts out of the water; after that the whole
- * weight hangs on the leeward hull and the arm shrinks as it heels more. The crew always gets it
- * back on its feet (the arm never drops below a quarter of the hull offset), so the game has no
- * capsize to get stuck in.
+ * weight hangs on the leeward hull and the arm shrinks as it heels more, and past about 70° it turns
+ * negative: the boat goes over (see CAPSIZE_HEEL).
  */
 export function rightingArm(spec: YachtSpec, heel: number): number {
   const a = Math.abs(heel);
   if (spec.hulls === 2) {
     const half = (spec.hullSpacing ?? spec.beam * 0.8) / 2;
-    const flying = Math.max(half * Math.cos(a) - 0.45 * Math.sin(a), half * 0.25);
+    const flying = half * Math.cos(a) - 0.45 * Math.sin(a);
     return Math.sign(heel) * Math.min(spec.gm * Math.sin(a), flying);
   }
   const gz = spec.gm * Math.sin(a) * (1 - Math.pow(a / (125 * DEG), 2) * 0.9);
@@ -220,37 +221,109 @@ export function depowerEase(spec: YachtSpec, heel: number): number {
 export interface StepExtras {
   /** Extra forward force from wave slopes (surfing), N. */
   waveForce?: number;
+  /** Sideways push from the waves, N (+ = to starboard). */
+  waveSway?: number;
+  /** Turning moment from the waves, N·m (+ = bow to starboard). See seaway.ts. */
+  waveYaw?: number;
+  /**
+   * How much of the hull is in the water: 1 = floating normally, 0 = flying clear of a crest.
+   * Every water force (hull drag, keel, rudder, motor, water damping) scales with it, so a boat
+   * in the air only feels the wind and keeps its momentum. Default 1.
+   */
+  wet?: number;
+}
+
+/**
+ * Wave-making drag as a share of the boat's weight at Froude number `froude`.
+ * A displacement hull makes a bow and a stern wave as long as the hull near hull speed (Fn ~ 0.4);
+ * past that it has to climb its own bow wave, and the drag rises like a wall. Planing and slim
+ * catamaran hulls (waveDragCap) get a soft cap instead and can go much faster.
+ */
+export function waveDragShare(spec: YachtSpec, froude: number): number {
+  const f = Math.abs(froude);
+  if (spec.waveDragCap) {
+    const raw = 7.3 * Math.pow(f, 6);
+    return (raw * spec.waveDragCap) / (raw + spec.waveDragCap);
+  }
+  const over = Math.max(0, f - 0.4);
+  return 7.3 * Math.pow(f, 6) + 90 * over * over;
+}
+
+/** Hull speed of a displacement yacht, m/s (Froude number 0.4, about 1.34·√LWL in feet and knots). */
+export function hullSpeed(spec: YachtSpec): number {
+  return 0.4 * Math.sqrt(G * spec.lwl);
+}
+
+/** Heel past which a boat is capsized, rad: a catamaran on its side, a monohull with its mast in the water. */
+export function capsizeHeel(spec: YachtSpec): number {
+  return (spec.hulls === 2 ? 78 : 98) * DEG;
+}
+
+/** Sails that make no force (a capsized boat's sails lie in the water). */
+function deadSail(): SailResult {
+  return { angle: 0, aoa: 0, state: "luffing", driveForce: 0, sideForce: 0 };
+}
+
+/**
+ * A capsized boat lies on its side with the sails in the water: no drive, lots of drag, it slowly
+ * drifts downwind and turns its bow away from the wind. Only the crew can right it (capsize.ts).
+ */
+function stepCapsized(s: BoatState, windFrom: number, windSpeed: number, dt: number): SailForces {
+  const side = s.heel >= 0 ? 1 : -1;
+  // The mast and sails float, so it settles at about 90° and stays there.
+  s.heelRate += ((side * 90 * DEG - s.heel) * 6 - s.heelRate * 4) * dt;
+  s.heel = clamp(s.heel + s.heelRate * dt, -110 * DEG, 110 * DEG);
+  const k = Math.exp(-1.2 * dt);
+  s.u *= k;
+  s.v *= k;
+  s.yawRate *= Math.exp(-2 * dt);
+  // Wind drift on the hull bottom: about 4% of the wind speed.
+  const drift = windSpeed * 0.04;
+  const dx = -Math.sin(windFrom) * drift;
+  const dz = Math.cos(windFrom) * drift;
+  const sinH = Math.sin(s.heading);
+  const cosH = Math.cos(s.heading);
+  s.x += (s.u * sinH + s.v * cosH + dx) * dt;
+  s.z += (-s.u * cosH + s.v * sinH + dz) * dt;
+  s.heading = wrapPi(s.heading + s.yawRate * dt);
+  return {
+    forward: 0,
+    side: 0,
+    heelMoment: 0,
+    yawMoment: 0,
+    main: deadSail(),
+    jib: deadSail(),
+    gennaker: deadSail(),
+    apparent: { speed: windSpeed, angle: wrapPi(windFrom - s.heading) },
+  };
 }
 
 /** Advance the boat by `dt` seconds. Returns the sail forces used for this step. */
 export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFrom: number, windSpeed: number, dt: number, extras: StepExtras = {}): SailForces {
+  if (s.capsized) return stepCapsized(s, windFrom, windSpeed, dt);
   const sail = computeSailForces(spec, s, c, windFrom, windSpeed);
   const m = spec.mass;
   const speed = Math.hypot(s.u, s.v);
+  // 0 = in the air off a crest, 1 = floating. Water forces fade out as the hull leaves the water.
+  const wet = clamp(extras.wet ?? 1, 0, 1);
 
   // Hull resistance: skin friction plus wave-making drag that climbs steeply near hull speed.
   const froude = Math.abs(s.u) / Math.sqrt(G * spec.lwl);
   const friction = 0.5 * RHO_WATER * spec.wettedArea * 0.0042 * s.u * Math.abs(s.u);
-  // Displacement hulls hit a wall near hull speed. Planing and slim catamaran hulls get a soft cap.
-  let waveDrag = 7.3 * Math.pow(froude, 6) * m * G;
-  if (spec.waveDragCap) {
-    const cap = spec.waveDragCap * m * G;
-    waveDrag = (waveDrag * cap) / (waveDrag + cap);
-  }
-  waveDrag *= Math.sign(s.u);
+  const waveDrag = waveDragShare(spec, froude) * m * G * Math.sign(s.u);
   const heelDrag = 1 + 0.6 * Math.sin(Math.abs(s.heel)); // heeled hulls drag more
   const asternDrag = s.u < 0 ? 2.5 : 1; // a blunt transom pushes a lot of water going backwards
-  let fwd = sail.forward - (friction + waveDrag) * heelDrag * asternDrag + (extras.waveForce ?? 0);
+  let fwd = sail.forward - (friction + waveDrag) * heelDrag * asternDrag * wet + (extras.waveForce ?? 0) * wet;
 
   // Keel: lifting foil against leeway, plus cross-flow drag that matters at low speed.
   const keelAngle = Math.atan2(s.v, Math.max(Math.abs(s.u), 0.3));
   const keelClAlpha = 4.6;
   const keelStall = 16 * DEG;
   const keelAoa = clamp(keelAngle, -keelStall, keelStall);
-  const keelEff = Math.cos(s.heel);
+  const keelEff = Math.cos(s.heel) * wet;
   const keelLift = -0.5 * RHO_WATER * spec.keelArea * keelClAlpha * Math.sin(keelAoa) * speed * speed * keelEff;
-  const crossFlow = -0.5 * RHO_WATER * 2.2 * 1.0 * s.v * Math.abs(s.v);
-  let side = sail.side + keelLift + crossFlow - 60 * s.v;
+  const crossFlow = -0.5 * RHO_WATER * 2.2 * 1.0 * s.v * Math.abs(s.v) * wet;
+  let side = sail.side + keelLift + crossFlow - 60 * s.v * wet + (extras.waveSway ?? 0) * wet;
   fwd -= Math.abs(keelLift) * Math.abs(Math.sin(keelAoa)) * 0.25; // induced drag from leeway
 
   // Motor thrust. Going ahead, the propeller blows water over the rudder (prop wash), so the
@@ -258,7 +331,8 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   // with only part of the rudder in the jet. Going astern the jet points away from the rudder.
   let washV2 = 0;
   if (c.motorOn) {
-    const thrust = clamp(c.throttle, -1, 1) * spec.motorThrust * (c.throttle < 0 ? 0.6 : 1);
+    // A propeller out of the water pushes nothing.
+    const thrust = clamp(c.throttle, -1, 1) * spec.motorThrust * (c.throttle < 0 ? 0.6 : 1) * wet;
     fwd += thrust;
     if (thrust > 0) washV2 = ((2 * thrust) / (RHO_WATER * PROP_DISC_AREA)) * WASH_ON_RUDDER;
   }
@@ -279,7 +353,7 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   // Heeled hard, the rudder tilts and sucks air down from the surface (ventilation), so it loses grip:
   // with strong weather helm the boat rounds up into the wind (a broach).
   const absHeel = Math.abs(s.heel);
-  const rudderGrip = Math.cos(absHeel) ** 2 * (1 - 0.7 * smoothstep(32 * DEG, 55 * DEG, absHeel));
+  const rudderGrip = Math.cos(absHeel) ** 2 * (1 - 0.7 * smoothstep(32 * DEG, 55 * DEG, absHeel)) * wet;
   const rudderQ = 0.5 * RHO_WATER * spec.rudderArea * (speed * speed + washV2) * rudderGrip;
   const rudderSide = -rudderQ * rudderCl * direction;
   side += rudderSide;
@@ -292,20 +366,23 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   // sideways through the water, which grows with the turn rate squared and stops a fast spin.
   // Tuned on the 1.9 t Cruiser 25; lighter, smaller hulls push less water aside when they turn.
   const hullScale = Math.pow(m / 1900, 0.75);
-  const yawDamp = (-(2500 + 2200 * speed) * s.yawRate - 16000 * s.yawRate * Math.abs(s.yawRate)) * hullScale;
-  const yawMoment = rudderSide * spec.rudderX + sail.yawMoment + heelHelm + keelMoment + yawDamp;
+  // In the air there is only a little damping from the wind on the rig.
+  const yawDamp = (-(2500 + 2200 * speed) * s.yawRate - 16000 * s.yawRate * Math.abs(s.yawRate)) * hullScale * (0.03 + 0.97 * wet);
+  const yawMoment = rudderSide * spec.rudderX + sail.yawMoment + heelHelm * wet + keelMoment + yawDamp + (extras.waveYaw ?? 0) * wet;
 
   // Heel.
   // Roll inertia: a catamaran's weight sits out in its hulls.
   const rollRadius = spec.hulls === 2 ? (spec.hullSpacing ?? spec.beam) / 2 : 1.3;
   const ix = m * rollRadius * rollRadius;
-  const righting = m * G * rightingArm(spec, s.heel);
-  const heelDamp = -(4500 + 1500 * speed) * s.heelRate;
+  // Form stability comes from the water, so a hull in the air has none (weight still hangs below).
+  const righting = m * G * rightingArm(spec, s.heel) * (0.15 + 0.85 * wet);
+  const heelDamp = -(4500 + 1500 * speed) * s.heelRate * (0.1 + 0.9 * wet);
   const heelAcc = (sail.heelMoment - righting + heelDamp) / ix;
 
   // Integrate (semi-implicit Euler). Added mass makes the boat slower to accelerate sideways.
-  const mSurge = m * 1.08;
-  const mSway = m * 1.7;
+  // Added mass is water moving with the hull, so it is gone while the hull flies.
+  const mSurge = m * (1 + 0.08 * wet);
+  const mSway = m * (1 + 0.7 * wet);
   const iz = m * Math.pow(spec.loa * 0.32, 2) * 1.3;
   s.u += (fwd / mSurge + s.v * s.yawRate) * dt;
   s.v += (side / mSway - s.u * s.yawRate) * dt;
@@ -313,6 +390,7 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   s.heelRate += heelAcc * dt;
   s.heel = clamp(s.heel + s.heelRate * dt, -100 * DEG, 100 * DEG);
   s.heading = wrapPi(s.heading + s.yawRate * dt);
+  if (Math.abs(s.heel) > capsizeHeel(spec)) s.capsized = true;
 
   const sinH = Math.sin(s.heading);
   const cosH = Math.cos(s.heading);
