@@ -240,7 +240,7 @@ const fragmentShader = /* glsl */ `
       vec3 under = mix(uUnderColor * 0.6, skyCol * vec3(0.55, 0.85, 0.9) + uUnderColor * 0.5, window);
       under += uSunColor * pow(max(dot(up, uSunDir), 0.0), 40.0) * 1.5 * window;
       under = mix(under, vec3(0.75, 0.88, 0.9) * (0.4 + 0.6 * sunUp), foam * 0.7);
-      under = mix(under, uUnderColor, 1.0 - exp(-dist * 0.045));
+      under = mix(under, uUnderColor, 1.0 - exp(-dist * 0.03));
       gl_FragColor = vec4(under, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
