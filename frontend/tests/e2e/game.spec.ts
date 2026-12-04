@@ -1,6 +1,7 @@
 /*
 This file checks that the sailing game page loads, starts, and responds to the keyboard:
-the boat shop (every boat is free to pick), steering, autopilot, sail furling, the gennaker, the map, and a race against bots.
+the boat shop (every boat is free to pick, hull and sail colours), steering, autopilot, sail furling, the gennaker,
+the wind mode, the underwater camera, capsize and righting (hold U), the map, and a race against bots.
 Edit this file when the start screen, HUD, or game controls change.
 Copy a test pattern here when you add another game mode or screen.
 */
@@ -28,10 +29,15 @@ test("game starts and the boat sails", async ({ page }) => {
   await page.getByTestId("boat-racer30").getByRole("button", { name: "Sail this boat" }).click();
   await expect(page.getByTestId("boat-racer30")).toContainText("Your boat");
   await expect(page.getByTestId("coins")).toHaveText("800 coins");
+  // Colours: a navy hull and blue sails.
+  await page.getByRole("button", { name: "Hull Navy" }).click();
+  await page.getByRole("button", { name: "Sails Blue" }).click();
   // The choice is kept in the browser.
   await page.reload();
   await page.getByRole("tab", { name: "Boat shop" }).click();
   await expect(page.getByTestId("boat-racer30")).toContainText("Your boat");
+  await expect(page.getByRole("button", { name: "Hull Navy" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Sails Blue" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Boat: Racer 30")).toBeVisible();
   await page.getByRole("button", { name: "Set sail" }).click();
 
@@ -58,6 +64,31 @@ test("game starts and the boat sails", async ({ page }) => {
   await expect(page.getByText("Setting…")).toBeVisible();
   await page.keyboard.press("Digit1");
   await expect(page.getByText("Lowering…")).toBeVisible();
+
+  // V switches the wind between steady and natural.
+  await expect(page.getByRole("button", { name: "Wind steady (V)" })).toBeVisible();
+  await page.keyboard.press("KeyV");
+  await expect(page.getByRole("button", { name: "Wind natural (V)" })).toBeVisible();
+
+  // The camera can dive under the water (dev builds expose the game as window.__windward).
+  type Win = { __windward: { rig: { pitch: number }; boat: { capsized?: boolean } } };
+  await page.evaluate(() => {
+    (window as unknown as Win).__windward.rig.pitch = -0.6;
+  });
+  await expect(page.getByTestId("underwater")).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => {
+    (window as unknown as Win).__windward.rig.pitch = 0.3;
+  });
+  await expect(page.getByTestId("underwater")).toBeHidden({ timeout: 20_000 });
+
+  // After a capsize, holding U for a few seconds rights the boat.
+  await page.evaluate(() => {
+    (window as unknown as Win).__windward.boat.capsized = true;
+  });
+  await expect(page.getByTestId("capsized")).toBeVisible();
+  await page.keyboard.down("KeyU");
+  await expect(page.getByTestId("capsized")).toBeHidden({ timeout: 20_000 });
+  await page.keyboard.up("KeyU");
 
   // Map opens with N, can place a mark, and closes again.
   await page.keyboard.press("KeyN");
