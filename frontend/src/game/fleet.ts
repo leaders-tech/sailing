@@ -10,7 +10,7 @@ import * as THREE from "three";
 import type { FoamField } from "./render/foam";
 import { YachtModel } from "./render/yachtModel";
 import type { RemoteState } from "./remoteFleet";
-import { BOT_SKILLS, BotSkipper } from "./sim/bot";
+import { BOT_SKILLS, BotSkipper, type BotEntry } from "./sim/bot";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { Course } from "./sim/course";
 import { clamp, DEG } from "./sim/math";
@@ -41,16 +41,8 @@ export const BOT_CREWS = [
   { name: "Gannet", hull: 0x8b3a1f, css: "#fb7185" },
   { name: "Shearwater", hull: 0x5b4b8a, css: "#c4b5fd" },
 ];
-export const MAX_BOTS = BOT_CREWS.length;
-/** Skill names for BOT_SKILLS (same order). */
-export const BOT_SKILL_NAMES = ["Expert", "Good", "Novice"];
 export const PLAYER_COLOR = "#ffffff";
-
-/** One bot to race: which yacht it sails and how good it is (index into BOT_SKILLS). */
-export interface BotEntry {
-  yacht: string;
-  skill: number;
-}
+export type { BotEntry };
 
 /** The usual solo race: three bots of every skill in the player's own boat. */
 export function defaultBots(yacht: string, count = 3): BotEntry[] {

@@ -1,6 +1,6 @@
 /*
 Full-screen sailing game page. Starts the 3D game in a container, draws the React HUD on top, and
-shows the menu: account, boat shop, solo sailing, and multiplayer rooms.
+shows the menu: account, boat shop with boat colours, solo sailing, and multiplayer rooms.
 Edit this file to change the menu or how the HUD, shop and multiplayer talk to the game.
 Copy this file as a starting point for another full-screen game mode page.
 */
@@ -69,6 +69,12 @@ export function SailingPage() {
     if (game && game.yachtId !== selected && !inRoom) game.setYacht(selected);
   }, [game, selected, inRoom]);
 
+  // Paint the boat in the player's chosen colours (they are sent to the room with our boat too).
+  const colors = wallet.colors;
+  useEffect(() => {
+    if (game) game.setColors(colors);
+  }, [game, colors]);
+
   // Joining a room closes the menu so the player sees the water straight away.
   const roomCode = mp.state.room?.code ?? "";
   useEffect(() => {
@@ -95,8 +101,9 @@ export function SailingPage() {
           });
         }
       }
-      if (e.type === "wind" && client?.isHost) client.setWind(e.dirDeg, e.kn);
+      if (e.type === "wind" && client?.isHost) client.setWind(e.dirDeg, e.kn, e.mode);
       if (e.type === "raceRequest" && client?.isHost) client.startRace();
+      if (e.type === "botFinished" && client?.isHost) client.botFinish(e.index, e.seconds);
     };
   });
   useEffect(() => {
@@ -139,6 +146,7 @@ export function SailingPage() {
     if (a === "main") g.cycleMain();
     if (a === "jib") g.cycleJib();
     if (a === "gennaker") g.toggleGennaker();
+    if (a === "windMode") g.toggleWindMode();
     if (a.startsWith("autopilot:")) g.nudgeAutopilot(Number(a.slice("autopilot:".length)));
   };
 
@@ -153,7 +161,15 @@ export function SailingPage() {
       <div ref={containerRef} className="absolute inset-0" data-testid="game-canvas" />
       {telemetry && sailing ? <Hud t={telemetry} showHelp={showHelp} onToggleHelp={() => setShowHelp((v) => !v)} onAction={onAction} /> : null}
       {game && sailing && showMap ? <MapPanel game={game} onClose={() => setShowMap(false)} /> : null}
-      {sailing ? <RoomPanel mp={mp.state} onStartRace={() => mp.client.current?.startRace()} onLeave={() => mp.client.current?.leaveRoom()} /> : null}
+      {sailing ? (
+        <RoomPanel
+          mp={mp.state}
+          onStartRace={() => mp.client.current?.startRace()}
+          onLeave={() => mp.client.current?.leaveRoom()}
+          onReset={(id) => mp.client.current?.resetPlayer(id)}
+          onBots={(bots) => mp.client.current?.setBots(bots)}
+        />
+      ) : null}
       {note && sailing ? (
         <div
           className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 rounded-full bg-amber-400/90 px-4 py-1.5 text-sm font-semibold text-slate-950"
@@ -217,7 +233,14 @@ export function SailingPage() {
               {tab === "shop" ? (
                 <>
                   {inRoom ? <p className="mb-2 text-sm text-amber-200">Leave the room to switch boats.</p> : null}
-                  <BoatShop wallet={wallet.wallet} error={wallet.error} onBuy={(id) => void wallet.buy(id)} onSelect={(id) => void wallet.select(id)} />
+                  <BoatShop
+                    wallet={wallet.wallet}
+                    error={wallet.error}
+                    onBuy={(id) => void wallet.buy(id)}
+                    onSelect={(id) => void wallet.select(id)}
+                    colors={wallet.colors}
+                    onColors={(c) => void wallet.setColors(c)}
+                  />
                 </>
               ) : null}
               {tab === "multiplayer" ? (

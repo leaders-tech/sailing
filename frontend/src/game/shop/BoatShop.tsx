@@ -1,12 +1,13 @@
 /*
-Boat shop: one card per yacht with a drawing, stat bars, price, and a Buy or Sail-this-boat button.
-The first boat is free; the rest cost coins earned in races. Used on the start screen.
+Boat shop: a colour picker (hull and sails) and one card per yacht with a drawing, stat bars, price,
+and a Buy or Sail-this-boat button. Prices come from sim/yachts.ts. Used on the start screen.
 Edit this file to change the shop layout. Copy a card for another shop (sails, crew...).
 */
 
-import type { Wallet } from "../../shared/types";
+import type { BoatColors, Wallet } from "../../shared/types";
 import { YACHTS, type YachtStats } from "../sim/yachts";
 import { BoatPicture } from "./BoatPicture";
+import { HULL_COLORS, SAIL_COLORS } from "./colors";
 
 const STAT_LABELS: [keyof YachtStats, string][] = [
   ["speed", "Speed"],
@@ -20,9 +21,42 @@ interface Props {
   error: string;
   onBuy: (boatId: string) => void;
   onSelect: (boatId: string) => void;
+  colors?: BoatColors;
+  onColors?: (colors: BoatColors) => void;
 }
 
-export function BoatShop({ wallet, error, onBuy, onSelect }: Props) {
+/** A row of round colour buttons; the first one ("Own") means the yacht's own colour. */
+function Swatches({ label, value, options, onPick }: { label: string; value: string | null; options: { name: string; hex: string }[]; onPick: (hex: string | null) => void }) {
+  const base = "h-6 w-6 rounded-full ring-2 transition";
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`${label} colour`}>
+      <span className="w-12 text-xs text-white/70">{label}</span>
+      <button
+        type="button"
+        aria-label={`${label} own colour`}
+        aria-pressed={value === null}
+        onClick={() => onPick(null)}
+        className={`${base} bg-gradient-to-br from-white/60 to-slate-500 text-[9px] ${value === null ? "ring-sky-300" : "ring-white/10"}`}
+      >
+        ✕
+      </button>
+      {options.map((c) => (
+        <button
+          key={c.hex}
+          type="button"
+          aria-label={`${label} ${c.name}`}
+          aria-pressed={value === c.hex}
+          title={c.name}
+          onClick={() => onPick(c.hex)}
+          className={`${base} ${value === c.hex ? "ring-sky-300" : "ring-white/10 hover:ring-white/40"}`}
+          style={{ background: c.hex }}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function BoatShop({ wallet, error, onBuy, onSelect, colors, onColors }: Props) {
   return (
     <section aria-label="Boat shop">
       <div className="flex items-baseline justify-between">
@@ -32,6 +66,13 @@ export function BoatShop({ wallet, error, onBuy, onSelect }: Props) {
         </p>
       </div>
       {error ? <p className="mt-2 rounded-xl bg-rose-500/20 px-3 py-2 text-sm text-rose-200">{error}</p> : null}
+      {colors && onColors ? (
+        <div className="mt-2 space-y-1.5 rounded-2xl bg-white/5 p-3 ring-1 ring-white/10" data-testid="boat-colors">
+          <p className="text-xs text-white/70">Your colours (other players see them too)</p>
+          <Swatches label="Hull" value={colors.hull} options={HULL_COLORS} onPick={(hull) => onColors({ ...colors, hull })} />
+          <Swatches label="Sails" value={colors.sail} options={SAIL_COLORS} onPick={(sail) => onColors({ ...colors, sail })} />
+        </div>
+      ) : null}
       <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {YACHTS.map((y) => {
           // Free boats need no buying: every player can sail them.
@@ -49,7 +90,7 @@ export function BoatShop({ wallet, error, onBuy, onSelect }: Props) {
                 <span className="text-xs text-amber-200">{y.price === 0 ? "Free" : `${y.price} coins`}</span>
               </div>
               <div className="mt-1 h-24 overflow-hidden rounded-xl bg-gradient-to-b from-sky-300/30 to-sky-900/40">
-                <BoatPicture spec={y} />
+                <BoatPicture spec={y} colors={colors} />
               </div>
               <p className="mt-1.5 text-xs leading-snug text-white/70">{y.blurb}</p>
               <dl className="mt-2 space-y-1">

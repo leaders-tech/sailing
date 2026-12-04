@@ -22,4 +22,24 @@ describe("BoatShop", () => {
     expect(onBuy).not.toHaveBeenCalled();
     expect(within(screen.getByTestId("boat-cat20")).getByRole("img", { name: "Cat 20 drawing" })).toBeInTheDocument();
   });
+
+  it("lets the player pick hull and sail colours", () => {
+    const onColors = vi.fn();
+    render(
+      <BoatShop
+        wallet={{ coins: 0, owned: ["cruiser25"], selected: "cruiser25" }}
+        error=""
+        onBuy={vi.fn()}
+        onSelect={vi.fn()}
+        colors={{ hull: "#c23b3b", sail: null }}
+        onColors={onColors}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Hull Red" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Sails own colour" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Sails Blue" }));
+    expect(onColors).toHaveBeenCalledWith({ hull: "#c23b3b", sail: "#3f6fb8" });
+    fireEvent.click(screen.getByRole("button", { name: "Hull own colour" }));
+    expect(onColors).toHaveBeenLastCalledWith({ hull: null, sail: null });
+  });
 });

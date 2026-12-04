@@ -36,10 +36,18 @@ export type ApiFail = {
 export type ApiResponse<T> = ApiOk<T> | ApiFail;
 
 /** Coins and boats of one player (stored on the server for accounts, in the browser for guests). */
+/** Chosen boat paint as "#rrggbb", or null for the yacht's own colours. */
+export type BoatColors = {
+  hull: string | null;
+  sail: string | null;
+};
+
 export type Wallet = {
   coins: number;
   owned: string[];
   selected: string;
+  /** Logged-in players get their saved colours from the server; guests keep theirs in shop/colors.ts. */
+  colors?: BoatColors;
 };
 
 export type WsMessage =

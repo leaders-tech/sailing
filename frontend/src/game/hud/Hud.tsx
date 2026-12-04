@@ -1,5 +1,7 @@
 /*
-In-game heads-up display: instruments, wind compass, sail trim, course progress, hints, and help.
+In-game heads-up display: instruments, wind compass, sail trim, course progress, hints, and help,
+plus the capsize banner (hold U), surfing / airborne badges, the wind mode button and the murky
+tint shown while the camera is under the water.
 Edit this file to change what the player sees on top of the 3D view.
 Copy a panel pattern here when you add another instrument.
 */
@@ -325,6 +327,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
 
   return (
     <div className="pointer-events-none absolute inset-0 select-none text-white">
+      {t.underwater ? <UnderwaterTint /> : null}
       {/* Top-left instruments */}
       <div className={`${panel} absolute left-4 top-4 grid grid-cols-3 gap-x-5 gap-y-2`}>
         <Instrument label="Speed" value={fmt(t.speedKn)} unit="kn" />
@@ -351,6 +354,21 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
           data-testid="game-message"
         >
           {t.message}
+        </div>
+      ) : null}
+
+      {t.capsized ? (
+        <div className="absolute left-1/2 top-1/3 w-80 -translate-x-1/2 rounded-2xl bg-rose-600/85 px-5 py-3 text-center shadow-xl" data-testid="capsized">
+          <div className="text-lg font-semibold">Capsized!</div>
+          <div className="text-sm">Hold U to right the boat.</div>
+          <div className="mt-2 h-2 rounded-full bg-white/25">
+            <div className="h-2 rounded-full bg-white" style={{ width: `${Math.round(t.rightingProgress * 100)}%` }} />
+          </div>
+        </div>
+      ) : null}
+      {!t.capsized && (t.surfing || t.airborne) ? (
+        <div className="absolute left-1/2 top-40 -translate-x-1/2 rounded-full bg-cyan-400/85 px-4 py-1 text-sm font-semibold text-slate-950" data-testid="sea-badge">
+          {t.airborne ? "Airborne!" : "Surfing!"}
         </div>
       ) : null}
 
@@ -404,6 +422,13 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
             onClick={() => onAction("motor")}
           >
             Motor {t.motorOn ? `${Math.round(t.throttle * 100)}%` : "off"} (M)
+          </button>
+          <button
+            className={`pointer-events-auto rounded-full px-3 py-1 ${t.windMode === "natural" ? "bg-sky-500/80" : "bg-white/10 hover:bg-white/20"}`}
+            onClick={() => onAction("windMode")}
+            title="Steady: the same wind everywhere. Natural: it bends, gusts and swirls across the map."
+          >
+            Wind {t.windMode} (V)
           </button>
         </div>
         <div className="flex max-w-60 flex-wrap items-center gap-2 text-xs">
@@ -497,8 +522,11 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
     ["[  /  ]", "Rotate the wind 10°"],
     ["-  /  =", "Wind speed −2 / +2 knots (Shift: 10 knots, up to a 60 knot storm)"],
     ["Shift + R", "Lay a new windward-leeward course from where you are"],
-    ["G", "Race three bots (30 s countdown) / stop racing"],
+    ["G", "Race three bots (30 s countdown) / stop racing. In a race room the host starts the shared race"],
     ["N  or  Tab", "Map: see your track, wind and marks; place your own marks"],
+    ["V", "Wind mode: steady (same everywhere) / natural (bends, gusts and swirls across the map)"],
+    ["U (hold)", "After a capsize or pitchpole: hold 3 seconds to right the boat"],
+    ["Drag the camera up", "Dive under the water to see the hull, keel and rudder from below"],
     ["P / Esc", "Pause"],
   ];
   return (
@@ -526,5 +554,19 @@ export function HelpPanel({ onClose }: { onClose: () => void }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** Murky blue-green tint with faint light shafts, drawn over the 3D view while the camera is under water. */
+function UnderwaterTint() {
+  return (
+    <div
+      className="absolute inset-0"
+      data-testid="underwater"
+      style={{
+        background:
+          "repeating-linear-gradient(100deg, rgba(180,240,255,0.05) 0 3%, transparent 3% 9%), radial-gradient(ellipse at 50% -10%, rgba(120,210,220,0.25), rgba(4,40,52,0.35) 70%)",
+      }}
+    />
   );
 }
