@@ -1,4 +1,5 @@
-"""Keep multiplayer rooms: who is in which room, the shared wind, and the shared race.
+"""Keep multiplayer rooms: who is in which room, boat colours, the shared wind (and its mode), the
+shared race with optional bots (run by the host's browser), and host actions like resetting boats.
 
 Plain Python with no networking, so tests can drive it directly. backend/ws/routes.py turns
 websocket messages into calls here and sends the results to the players.
@@ -15,10 +16,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from backend.game.boats import is_known_boat
+from backend.game.colors import clean_colors
 
 MAX_ROOMS = 30
 MAX_PLAYERS = 8
 ROOM_KINDS = ("open", "race")
+WIND_MODES = ("steady", "natural")
+# Bots in a race room: the host's browser sails them and sends their boats with its own.
+MAX_BOTS = 5
+BOT_SKILLS = 3  # 0 = expert, 1 = good, 2 = novice (same order as BOT_SKILLS in sim/bot.ts)
+BOT_NAMES = ("Albatross", "Petrel", "Tern", "Gannet", "Shearwater")
 COUNTDOWN_SECONDS = 30
 # A race cannot be finished faster than this (a short course still takes minutes).
 MIN_RACE_SECONDS = 30
@@ -32,6 +39,11 @@ class Player:
     name: str
     yacht: str
     state: dict[str, Any] | None = None
+    # Chosen paint: "#rrggbb" or None for the yacht's own colours.
+    colors: dict[str, str | None] = field(default_factory=lambda: {"hull": None, "sail": None})
+
+    def public(self) -> dict[str, Any]:
+        return {"id": self.id, "name": self.name, "yacht": self.yacht, "colors": self.colors}
 
 
 @dataclass
@@ -44,7 +56,10 @@ class Room:
     wind_dir: float  # degrees the wind blows from
     wind_kn: float
     seed: int
+    wind_mode: str = "steady"
     players: dict[int, Player] = field(default_factory=dict)
+    # Bots chosen by the host: [{"name", "yacht", "skill"}]. In results and entrants bot i has id -(i + 1).
+    bots: list[dict[str, Any]] = field(default_factory=list)
     # Race rooms: "waiting" -> "countdown" -> "racing" -> "finished". Open-world rooms stay "open".
     phase: str = "open"
     race_start_at: float | None = None
@@ -93,6 +108,26 @@ def clean_boat_state(raw: object) -> dict[str, Any] | None:
     return {"x": x, "z": z, "h": heading, "heel": heel, "u": speed, "sails": sails, "hoist": hoist, "flog": flog, "leg": leg}
 
 
+def bot_id(index: int) -> int:
+    """Bots use negative ids so they never clash with players: bot 0 is -1."""
+    return -(index + 1)
+
+
+def clean_bots(raw: object) -> list[dict[str, Any]] | None:
+    """Check the host's bot list [{"yacht", "skill"}]. Returns clean bots with names, or None."""
+    if not isinstance(raw, list) or len(raw) > MAX_BOTS:
+        return None
+    bots = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict) or not is_known_boat(item.get("yacht")):
+            return None
+        skill = item.get("skill")
+        if isinstance(skill, bool) or not isinstance(skill, int) or not 0 <= skill < BOT_SKILLS:
+            return None
+        bots.append({"name": BOT_NAMES[i], "yacht": str(item["yacht"]), "skill": skill})
+    return bots
+
+
 def clean_room_name(raw: object, fallback: str) -> str:
     name = raw.strip() if isinstance(raw, str) else ""
     name = "".join(ch for ch in name if ch.isprintable())[:30]
@@ -113,7 +148,7 @@ class RoomManager:
 
     def lobby(self) -> list[dict[str, Any]]:
         return [
-            {"code": r.code, "name": r.name, "kind": r.kind, "players": len(r.players), "max": MAX_PLAYERS, "phase": r.phase}
+            {"code": r.code, "name": r.name, "kind": r.kind, "players": len(r.players), "max": MAX_PLAYERS, "phase": r.phase, "bots": len(r.bots)}
             for r in sorted(self.rooms.values(), key=lambda r: r.created)
         ]
 
@@ -125,14 +160,29 @@ class RoomManager:
             "kind": room.kind,
             "host": room.host,
             "clock": now - room.created,
-            "wind": {"dir": room.wind_dir, "kn": room.wind_kn, "seed": room.seed},
+            "wind": self.wind(room),
             "phase": room.phase,
             "countdown": max(0.0, room.race_start_at - now) if room.race_start_at and room.phase == "countdown" else 0.0,
             "race_clock": now - room.race_start_at if room.race_start_at and room.phase in ("racing", "finished") else 0.0,
             "entrants": sorted(room.entrants),
             "results": room.results,
-            "players": [{"id": p.id, "name": p.name, "yacht": p.yacht} for p in room.players.values()],
+            "players": [p.public() for p in room.players.values()],
+            "bots": room.bots,
         }
+
+    def wind(self, room: Room) -> dict[str, Any]:
+        return {"dir": room.wind_dir, "kn": room.wind_kn, "seed": room.seed, "mode": room.wind_mode}
+
+    def find(self, code_or_name: object) -> Room | None:
+        """A room by its code, or else by its name (any letter case)."""
+        if not isinstance(code_or_name, str):
+            return None
+        text = code_or_name.strip()
+        room = self.rooms.get(text.upper())
+        if room is not None:
+            return room
+        matches = [r for r in self.rooms.values() if r.name.casefold() == text.casefold()]
+        return matches[0] if matches else None
 
     # ---- Joining and leaving ----
 
@@ -164,9 +214,10 @@ class RoomManager:
         return room
 
     def join(self, player: Player, code: object) -> Room:
-        room = self.rooms.get(code.strip().upper()) if isinstance(code, str) else None
+        """Join by room code or by room name."""
+        room = self.find(code)
         if room is None:
-            raise RoomError("No room with that code.")
+            raise RoomError("No room with that name or code.")
         if player.id in room.players:
             return room
         if len(room.players) >= MAX_PLAYERS:
@@ -196,12 +247,15 @@ class RoomManager:
         if room.host == player_id:
             room.host = next(iter(room.players))
             host_changed = True
+            # The old host's browser was sailing the bots: bots still racing drop out.
+            finished = {r["id"] for r in room.results}
+            room.entrants = {e for e in room.entrants if e > 0 or e in finished}
         self._maybe_end_race(room)
         return room, host_changed
 
     # ---- Boats, wind, and races ----
 
-    def update_state(self, player_id: int, raw: object, yacht: object = None) -> tuple[Room, dict[str, Any]]:
+    def update_state(self, player_id: int, raw: object, yacht: object = None, colors: object = None) -> tuple[Room, dict[str, Any]]:
         room = self.room_of(player_id)
         if room is None:
             raise RoomError("Join a room first.")
@@ -211,8 +265,20 @@ class RoomManager:
         player = room.players[player_id]
         if yacht is not None and is_known_boat(yacht):
             player.yacht = str(yacht)
+        if colors is not None:
+            player.colors = clean_colors(colors)
         player.state = state
         return room, state
+
+    def bot_states(self, player_id: int, raw: object) -> list[dict[str, Any]] | None:
+        """The host's bot boats, checked. None when the sender is not the host or anything is wrong."""
+        room = self.room_of(player_id)
+        if room is None or room.host != player_id or not isinstance(raw, list) or len(raw) > len(room.bots):
+            return None
+        states = [clean_boat_state(s) for s in raw]
+        if any(s is None for s in states):
+            return None
+        return [s for s in states if s is not None]
 
     def _host_room(self, player_id: int) -> Room:
         room = self.room_of(player_id)
@@ -222,15 +288,43 @@ class RoomManager:
             raise RoomError("Only the host can do that.")
         return room
 
-    def set_wind(self, player_id: int, direction: object, kn: object) -> Room:
+    def set_wind(self, player_id: int, direction: object, kn: object, mode: object = None) -> Room:
         room = self._host_room(player_id)
         d = _number(direction, -720, 720)
         k = _number(kn, 2, MAX_WIND_KN)
-        if d is None or k is None:
+        if d is None or k is None or (mode is not None and mode not in WIND_MODES):
             raise RoomError("Bad wind.")
         room.wind_dir = d % 360
         room.wind_kn = k
+        if mode is not None:
+            room.wind_mode = str(mode)
         return room
+
+    def set_bots(self, player_id: int, raw: object) -> Room:
+        """The host picks the bots for the next race (not while one is running)."""
+        room = self._host_room(player_id)
+        if room.kind != "race":
+            raise RoomError("Bots only sail in race rooms.")
+        if room.phase in ("countdown", "racing"):
+            raise RoomError("Change the bots after this race.")
+        bots = clean_bots(raw)
+        if bots is None:
+            raise RoomError(f"Pick up to {MAX_BOTS} bots with a known boat and skill.")
+        room.bots = bots
+        return room
+
+    def reset_targets(self, player_id: int, target: object) -> tuple[Room, list[int]]:
+        """The host sends one player (target = their id) or everyone (target = "all") back to the start."""
+        room = self._host_room(player_id)
+        if target == "all":
+            return room, list(room.players)
+        if isinstance(target, bool) or not isinstance(target, int) or target not in room.players:
+            raise RoomError("That player is not in this room.")
+        return room, [target]
+
+    def slot_of(self, room: Room, player_id: int) -> int:
+        """Where a player lines up at the start: their place in the player list."""
+        return list(room.players).index(player_id)
 
     def start_race(self, player_id: int, now: float) -> Room:
         room = self._host_room(player_id)
@@ -240,7 +334,7 @@ class RoomManager:
             raise RoomError("A race is already running.")
         room.phase = "countdown"
         room.race_start_at = now + COUNTDOWN_SECONDS
-        room.entrants = set(room.players)
+        room.entrants = set(room.players) | {bot_id(i) for i in range(len(room.bots))}
         room.results = []
         return room
 
@@ -272,6 +366,25 @@ class RoomManager:
         room.results.append(result)
         self._maybe_end_race(room)
         return room, result
+
+    def bot_finish(self, player_id: int, index: object, elapsed: object, now: float) -> Room:
+        """The host reports that one of its bots crossed the finish line."""
+        room = self._host_room(player_id)
+        self.tick(room, now)
+        if room.phase != "racing" or room.race_start_at is None:
+            raise RoomError("No race is running.")
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(room.bots):
+            raise RoomError("No such bot.")
+        bid = bot_id(index)
+        if bid not in room.entrants or any(r["id"] == bid for r in room.results):
+            raise RoomError("That bot is not racing.")
+        seconds = _number(elapsed, MIN_RACE_SECONDS, 100_000)
+        if seconds is None or seconds > now - room.race_start_at + 3:
+            raise RoomError("That finish time does not add up.")
+        bot = room.bots[index]
+        room.results.append({"id": bid, "name": bot["name"], "yacht": bot["yacht"], "seconds": round(seconds, 1), "place": len(room.results) + 1, "bot": True})
+        self._maybe_end_race(room)
+        return room
 
     def _maybe_end_race(self, room: Room) -> None:
         if room.phase == "racing" and room.entrants and all(any(r["id"] == p for r in room.results) for p in room.entrants):

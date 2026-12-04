@@ -1,4 +1,4 @@
-"""Store player profiles: coins, the chosen boat, and the boats each player owns.
+"""Store player profiles: coins, the chosen boat and its colours, and the boats each player owns.
 
 Edit this file when the player_profiles or owned_boats tables or their queries change.
 Copy this file as a starting point when you add queries for another table.
@@ -40,7 +40,7 @@ async def get_profile(db: aiosqlite.Connection, user_id: int) -> dict[str, Any]:
     await ensure_profile(db, user_id)
     cursor = await db.execute(
         """
-        SELECT coins, selected_boat, last_reward_at
+        SELECT coins, selected_boat, last_reward_at, hull_color, sail_color
         FROM player_profiles
         WHERE user_id = ?
         """,
@@ -58,7 +58,23 @@ async def get_profile(db: aiosqlite.Connection, user_id: int) -> dict[str, Any]:
     )
     owned = [r["boat_id"] for r in await cursor.fetchall()]
     assert row is not None
-    return {"coins": row["coins"], "selected": row["selected_boat"], "owned": owned, "last_reward_at": row["last_reward_at"]}
+    return {
+        "coins": row["coins"],
+        "selected": row["selected_boat"],
+        "owned": owned,
+        "last_reward_at": row["last_reward_at"],
+        "colors": {"hull": row["hull_color"], "sail": row["sail_color"]},
+    }
+
+
+async def set_colors(db: aiosqlite.Connection, user_id: int, hull: str | None, sail: str | None) -> None:
+    """Save the player's boat colours ("#rrggbb", or None for the yacht's own colours)."""
+    await ensure_profile(db, user_id)
+    await db.execute(
+        "UPDATE player_profiles SET hull_color = ?, sail_color = ?, updated_at = ? WHERE user_id = ?",
+        (hull, sail, utc_now_text(), user_id),
+    )
+    await db.commit()
 
 
 async def buy_boat(db: aiosqlite.Connection, user_id: int, boat_id: str, price: int) -> str:
