@@ -12,7 +12,7 @@ import { expect, test } from "@playwright/test";
 test.use({ viewport: { width: 800, height: 500 } });
 
 test("game starts and the boat sails", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   // A guest who already won some races: the wallet lives in this browser.
@@ -87,7 +87,8 @@ test("game starts and the boat sails", async ({ page }) => {
   });
   await expect(page.getByTestId("capsized")).toBeVisible();
   await page.keyboard.down("KeyU");
-  await expect(page.getByTestId("capsized")).toBeHidden({ timeout: 20_000 });
+  // Software WebGL can draw only a few frames a second here, so the 3 game seconds take longer.
+  await expect(page.getByTestId("capsized")).toBeHidden({ timeout: 90_000 });
   await page.keyboard.up("KeyU");
 
   // Map opens with N, can place a mark, and closes again.
