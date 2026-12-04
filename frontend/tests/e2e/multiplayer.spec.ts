@@ -65,7 +65,8 @@ async function signUpExpectingError(page: Page, name: string) {
 }
 
 test("two players meet in a race room and start a race together", async ({ browser }) => {
-  test.setTimeout(300_000);
+  // Two software-WebGL pages, a bot and more steps: this flow needs extra time on a busy machine.
+  test.setTimeout(600_000);
   const stamp = Date.now().toString(36).slice(-5);
   // Two separate browsers, so each has its own login cookies.
   const hostContext = await browser.newContext({ viewport: { width: 800, height: 500 } });
