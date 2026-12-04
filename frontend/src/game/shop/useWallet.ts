@@ -1,13 +1,14 @@
 /*
-React hook for the player's wallet (coins, owned boats, chosen boat). Logged-in players use the
-server (/api/shop/...); guests use the browser wallet from wallet.ts.
+React hook for the player's wallet (coins, owned boats, chosen boat) and boat colours. Logged-in
+players use the server (/api/shop/...); guests use the browser wallet from wallet.ts and colours.ts.
 Edit this file when the shop flow changes. Copy the pattern for another hook that has a guest
 and an account version.
 */
 
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, postJson } from "../../shared/api";
-import type { User, Wallet } from "../../shared/types";
+import type { BoatColors, User, Wallet } from "../../shared/types";
+import { cleanColors, loadGuestColors, noColors, saveGuestColors } from "./colors";
 import { coinsForPlace } from "./rewards";
 import { guestBuy, guestSelect, loadGuestWallet, saveGuestWallet } from "./wallet";
 
@@ -21,6 +22,9 @@ export interface WalletApi {
   rewardSoloRace: (place: number, boats: number, seconds: number) => Promise<number>;
   /** The server already paid a multiplayer race; just show the new total. */
   setCoins: (coins: number) => void;
+  /** The chosen hull and sail colours. */
+  colors: BoatColors;
+  setColors: (colors: BoatColors) => Promise<boolean>;
 }
 
 const message = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
@@ -28,6 +32,7 @@ const message = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e
 export function useWallet(user: User | null): WalletApi {
   const [wallet, setWallet] = useState<Wallet>(() => loadGuestWallet());
   const [error, setError] = useState("");
+  const [guestColors, setGuestColors] = useState<BoatColors>(() => loadGuestColors());
   const userId = user?.id ?? null;
 
   useEffect(() => {
@@ -114,5 +119,27 @@ export function useWallet(user: User | null): WalletApi {
 
   const setCoins = useCallback((coins: number) => setWallet((w) => ({ ...w, coins })), []);
 
-  return { wallet, error, buy, select, rewardSoloRace, setCoins };
+  const colors = userId === null ? guestColors : (wallet.colors ?? noColors());
+  const setColors = useCallback(
+    async (next: BoatColors) => {
+      const clean = cleanColors(next);
+      if (userId === null) {
+        saveGuestColors(clean);
+        setGuestColors(clean);
+        return true;
+      }
+      try {
+        const d = await postJson<{ wallet: Wallet }>("/shop/colors", clean);
+        setWallet(d.wallet);
+        setError("");
+        return true;
+      } catch (e) {
+        setError(message(e));
+        return false;
+      }
+    },
+    [userId],
+  );
+
+  return { wallet, error, buy, select, rewardSoloRace, setCoins, colors, setColors };
 }

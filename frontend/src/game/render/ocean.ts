@@ -2,7 +2,9 @@
 Ocean surface: a camera-centred radial mesh displaced by Gerstner waves in the vertex shader,
 with chaotic ripple normals, sky reflections, sun glitter, subsurface colour, lingering whitecaps,
 wake foam, and distance haze. In a storm (uStorm > 0) crests lean forward and curl, break into
-wide patches of foam, and the wind tears foam streaks across the sea.
+wide patches of foam, and the wind tears foam streaks across the sea. Near a surfing boat (uSurf) the
+crest it rides curls and foams. Seen from below (camera under water) the surface shows the bright
+window of sky straight up, dark mirror-like water at a slant, foam as light patches, and murky fog.
 Edit this file to change how the water looks. Wave shapes come from sim/waves.ts.
 */
 
@@ -57,13 +59,17 @@ const vertexShader = /* glsl */ `
   uniform vec4 uWaveB[WAVES];
   uniform vec3 uCenter;
   uniform float uStorm;
+  uniform vec4 uSurf; // x, z = where a boat surfs, z = strength 0..1, w = radius
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec4 vCrest; // crest sharpness now, and 0.7 s, 1.6 s, 3 s ago (whitecaps linger)
   varying float vHeight;
+  varying float vSurf;
 
   void main() {
     vec3 p = position + vec3(uCenter.x, 0.0, uCenter.z);
+    vec2 toSurf = p.xz - uSurf.xy;
+    float surf = uSurf.z * exp(-dot(toSurf, toSurf) / (uSurf.w * uSurf.w));
     float dist = length(position.xz);
     float spacing = max(0.3, dist * 0.02);
     vec3 disp = vec3(0.0);
@@ -84,7 +90,7 @@ const vertexShader = /* glsl */ `
       disp.y += amp * s;
       // Storm: the top of each long crest is pushed ahead of the wave so it leans and curls over.
       // This is only drawn; physics uses the plain Gerstner height (the shift is small and at the very top).
-      float curl = uStorm * amp * 0.55 * pow(max(s, 0.0), 6.0) * smoothstep(8.0, 30.0, lambda);
+      float curl = (uStorm * smoothstep(8.0, 30.0, lambda) + surf * 1.6 * smoothstep(3.0, 20.0, lambda)) * amp * 0.55 * pow(max(s, 0.0), 6.0);
       disp.x += a.x * curl;
       disp.z += a.y * curl;
       n.x -= a.x * a.z * amp * c;
@@ -100,6 +106,7 @@ const vertexShader = /* glsl */ `
     vNormal = n;
     vCrest = crest;
     vHeight = disp.y;
+    vSurf = surf;
     gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
   }
 `;
@@ -116,10 +123,12 @@ const fragmentShader = /* glsl */ `
   uniform float uStorm;
   uniform float uCapSigma;
   uniform vec2 uWindDir;
+  uniform vec3 uUnderColor;
   varying vec3 vWorld;
   varying vec3 vNormal;
   varying vec4 vCrest;
   varying float vHeight;
+  varying float vSurf;
 
   uniform sampler2D uDetail; // rg = ripple slope, b = soft noise, a = fine noise (all tiling)
 
@@ -151,7 +160,8 @@ const fragmentShader = /* glsl */ `
     sq += rippleLayer(q, 1.27, -1.07, 0.3, 0.07);
     sq *= windy;
     vec2 slope = sq.x * windAxis + sq.y * crossAxis;
-    vec3 N = normalize(vNormal + vec3(-slope.x, 0.0, -slope.y));
+    vec3 Nup = normalize(vNormal + vec3(-slope.x, 0.0, -slope.y));
+    vec3 N = Nup;
     if (dot(N, V) < 0.0) N = normalize(N + V * (0.01 - dot(N, V)));
 
     float nv = max(dot(N, V), 0.0);
@@ -215,7 +225,27 @@ const fragmentShader = /* glsl */ `
     // Storm: long foam streaks blown along the wind, and the breaking crests leave thick foam.
     float streakFoam = uStorm * smoothstep(0.6, 0.95, streaks * 0.55 + clumps * 0.35 + bubbles * 0.3) * 0.55;
     float breakFoam = uStorm * smoothstep(0.2, 0.75, caps * (0.25 + 1.1 * foamTex));
-    float foam = clamp(max(max(wakeFoam, max(capFoam, capThin * foamTex)), max(streakFoam, breakFoam)), 0.0, 1.0);
+    // A surfing boat: the crest it rides breaks into white water around it.
+    float surfFoam = vSurf * smoothstep(0.2, 0.8, (crestLight + caps) * (0.4 + foamTex));
+    float foam = clamp(max(max(max(wakeFoam, surfFoam), max(capFoam, capThin * foamTex)), max(streakFoam, breakFoam)), 0.0, 1.0);
+
+    if (!gl_FrontFacing) {
+      // Under water, looking up. Straight up is a bright window to the sky (Snell's window, about
+      // 48° wide); at a slant the surface is a dark mirror of the water below. Foam shows as light
+      // patches, and everything fades into murky blue with distance.
+      vec3 up = -V;
+      float c = clamp(dot(up, Nup), 0.0, 1.0);
+      float window = smoothstep(0.6, 0.75, c);
+      vec3 skyCol = textureCube(uEnv, normalize(vec3(up.x * 0.6, 1.0, up.z * 0.6))).rgb;
+      vec3 under = mix(uUnderColor * 0.6, skyCol * vec3(0.55, 0.85, 0.9) + uUnderColor * 0.5, window);
+      under += uSunColor * pow(max(dot(up, uSunDir), 0.0), 40.0) * 1.5 * window;
+      under = mix(under, vec3(0.75, 0.88, 0.9) * (0.4 + 0.6 * sunUp), foam * 0.7);
+      under = mix(under, uUnderColor, 1.0 - exp(-dist * 0.045));
+      gl_FragColor = vec4(under, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      return;
+    }
     vec3 foamCol = vec3(0.92, 0.96, 0.98) * (0.55 + 0.45 * max(dot(N, uSunDir), 0.0)) * (0.35 + 0.65 * sunUp) * 1.6 + sky * 0.15;
     col = mix(col, foamCol, foam * 0.92);
 
@@ -259,7 +289,11 @@ export class Ocean {
         uCapSigma: { value: 0.1 },
         uWindDir: { value: new THREE.Vector2(0, 1) },
         uDetail: { value: this.detail },
+        uSurf: { value: new THREE.Vector4(0, 0, 0, 10) },
+        uUnderColor: { value: new THREE.Color(0x0b3d4c) },
       },
+      // Both sides: the underside is what a camera under the water sees.
+      side: THREE.DoubleSide,
     });
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.frustumCulled = false;

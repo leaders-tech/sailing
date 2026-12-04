@@ -35,6 +35,16 @@ export const BOT_SKILLS: BotSkill[] = [
   { beatDeg: 46, runDeg: 140, trimError: 0.08, minTackGap: 20 },
 ];
 
+/** Skill names for BOT_SKILLS (same order), and how many bots a race can have (fleet.ts has their crews). */
+export const BOT_SKILL_NAMES = ["Expert", "Good", "Novice"];
+export const MAX_BOTS = 5;
+
+/** One bot to race: which yacht it sails and how good it is (index into BOT_SKILLS). */
+export interface BotEntry {
+  yacht: string;
+  skill: number;
+}
+
 /** Bearing from (x0, z0) to (x1, z1), radians clockwise from north. */
 function bearingTo(x0: number, z0: number, x1: number, z1: number) {
   return Math.atan2(x1 - x0, -(z1 - z0));

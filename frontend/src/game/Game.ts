@@ -1,13 +1,18 @@
 /*
 The game: owns the renderer, scene, physics loop, controls, effects, and camera, and sends
-telemetry to the React HUD several times per second.
+telemetry to the React HUD several times per second. The physics step couples the hull's buoyancy
+(heave, pitch, how wet it is) with the boat physics: waves push and turn the boat, a hull flying off
+a crest has no water grip and slams when it lands, a buried bow can pitchpole, and a capsized boat
+waits for the crew (hold U). The camera can dive under the water.
 Edit this file to change key bindings, game rules, or how systems are wired together.
 */
 
 import * as THREE from "three";
 import { CameraRig, type CameraMode } from "./cameraRig";
-import { Fleet, PLAYER_COLOR, type Standing } from "./fleet";
+import type { BoatColors } from "../shared/types";
+import { defaultBots, Fleet, PLAYER_COLOR, type BotEntry, type Standing } from "./fleet";
 import { RemoteFleet, type RemoteState } from "./remoteFleet";
+import { noColors, toLook } from "./shop/colors";
 import { Input } from "./input";
 import { Environment } from "./render/environment";
 import { FoamField } from "./render/foam";
@@ -18,11 +23,13 @@ import { YachtModel } from "./render/yachtModel";
 import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullOffsets, hullShape, type HullShape } from "./sim/hull";
-import { apparentWind, createBoatState, depowerEase, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
+import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
+import { isPitchpole, RightingCrew } from "./sim/capsize";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
+import { slamSpeedFactor, waterGrip, waveLoads } from "./sim/seaway";
 import { seaStateForWind, stormFactor, WaveSet } from "./sim/waves";
-import { WindField } from "./sim/wind";
+import { WindField, type WindMode } from "./sim/wind";
 import { FIRST_25, yachtById, type YachtSpec } from "./sim/yachts";
 
 export interface Telemetry {
@@ -51,6 +58,16 @@ export interface Telemetry {
   sails: { main: number; jib: number; gennaker: number; mainTarget: number; jibTarget: number; gennakerTarget: number };
   autoTrim: boolean;
   autopilot: { engaged: boolean; targetDeg: number };
+  /** The boat lies on its side; rightingProgress (0..1) fills while U is held. */
+  capsized: boolean;
+  rightingProgress: number;
+  /** Riding down a wave face faster than the boat could sail on flat water. */
+  surfing: boolean;
+  /** The hull is in the air off a wave. */
+  airborne: boolean;
+  /** The camera is under the water surface. */
+  underwater: boolean;
+  windMode: WindMode;
   motorOn: boolean;
   throttle: number;
   camera: CameraMode;
@@ -109,8 +126,9 @@ const START = { x: 0, z: 140 };
 /** Things the page needs to hear about: rewards, and actions a multiplayer room must share. */
 export type GameEvent =
   | { type: "finished"; seconds: number; place: number; boats: number; multiplayer: boolean }
-  | { type: "wind"; dirDeg: number; kn: number }
-  | { type: "raceRequest" };
+  | { type: "wind"; dirDeg: number; kn: number; mode: WindMode }
+  | { type: "raceRequest" }
+  | { type: "botFinished"; index: number; seconds: number };
 
 /** A finisher in a multiplayer race, as the server reports it. */
 export interface RoomResult {
@@ -132,6 +150,15 @@ export class Game {
   private spray: Spray;
   private yacht: YachtModel;
   private buoys: MarkBuoys;
+  /** The player's chosen paint (see shop/colors.ts). */
+  private paint: BoatColors = noColors();
+  private crew = new RightingCrew();
+  /** Smoothed wave turning moment (N·m) and the surfing glow (0..1) for the water near the bow. */
+  private waveYaw = 0;
+  private surf = 0;
+  private underwater = false;
+  private fog = new THREE.FogExp2(0x0b3d4c, 0);
+  private underwaterColor = new THREE.Color(0x0b3d4c);
   private wind = new WindField(0, 12, 7);
   private waves: WaveSet;
   private course: Course;
@@ -223,7 +250,9 @@ export class Game {
 
     this.hydro = new Hydrostatics(this.spec);
     this.hullShape = hullShape(this.spec);
-    this.yacht = new YachtModel(this.spec);
+    // Fog is always set (so materials never recompile), but only thick under the water.
+    this.scene.fog = this.fog;
+    this.yacht = new YachtModel(this.spec, toLook(this.paint));
     this.scene.add(this.yacht.group);
     this.spray = new Spray();
     this.scene.add(this.spray.points);
@@ -248,15 +277,31 @@ export class Game {
     return this.spec.id;
   }
 
+  /** The player's hull and sail colours (sent to other players in a room). */
+  get colors(): BoatColors {
+    return this.paint;
+  }
+
+  /** Repaint the player's boat. */
+  setColors(colors: BoatColors) {
+    if (colors.hull === this.paint.hull && colors.sail === this.paint.sail) return;
+    this.paint = { ...colors };
+    this.rebuildModel();
+  }
+
+  private rebuildModel() {
+    this.scene.remove(this.yacht.group);
+    this.yacht.dispose();
+    this.yacht = new YachtModel(this.spec, toLook(this.paint));
+    this.scene.add(this.yacht.group);
+  }
+
   /** Swap to another yacht from sim/yachts.ts, keeping the boat where it is. */
   setYacht(id: string) {
     const spec = yachtById(id);
     if (spec.id === this.spec.id) return;
     this.spec = spec;
-    this.scene.remove(this.yacht.group);
-    this.yacht.dispose();
-    this.yacht = new YachtModel(spec);
-    this.scene.add(this.yacht.group);
+    this.rebuildModel();
     this.hydro = new Hydrostatics(spec);
     this.hullShape = hullShape(spec);
     this.float = createFloatState();
@@ -266,6 +311,7 @@ export class Game {
     this.boat.yawRate = 0;
     this.boat.heel = 0;
     this.boat.heelRate = 0;
+    this.boat.capsized = false;
   }
 
   toggleAutoTrim() {
@@ -322,14 +368,27 @@ export class Game {
     this.syncWindUniforms();
   }
 
+  get windMode(): WindMode {
+    return this.wind.mode;
+  }
+
   /** Wind keys: solo they change the wind; in a room only the host may, and everyone gets it. */
-  private playerWind(deltaDeg: number, deltaKn: number) {
+  private playerWind(deltaDeg: number, deltaKn: number, mode: WindMode = this.wind.mode) {
     if (this.room && !this.room.host) {
       this.say("Only the room's host can change the wind.");
       return;
     }
     this.changeWind(deltaDeg, deltaKn);
-    if (this.room) this.onEvent?.({ type: "wind", dirDeg: wrap360(this.wind.baseDir / DEG), kn: this.wind.baseSpeed / KNOT });
+    this.wind.mode = mode;
+    if (this.room) this.onEvent?.({ type: "wind", dirDeg: wrap360(this.wind.baseDir / DEG), kn: this.wind.baseSpeed / KNOT, mode });
+  }
+
+  /** Switch between steady wind and natural wind that changes across the map (V). */
+  toggleWindMode() {
+    const mode: WindMode = this.wind.mode === "steady" ? "natural" : "steady";
+    this.playerWind(0, 0, mode);
+    if (!this.room || this.room.host)
+      this.say(mode === "natural" ? "Natural wind: it bends, gusts and swirls across the map. Watch the map (N)." : "Steady wind: the same everywhere.");
   }
 
   /** Lay a fresh windward-leeward course with its start line just ahead of the boat. */
@@ -351,7 +410,7 @@ export class Game {
     this.clearFleet();
     this.course.startRace(30);
     const l = this.course.startLine;
-    this.fleet = new Fleet(this.spec, this.course, 3, 30, (l.ax + l.bx) / 2, (l.az + l.bz) / 2, this.wind.baseDir);
+    this.fleet = new Fleet(defaultBots(this.spec.id), this.course, 30, (l.ax + l.bx) / 2, (l.az + l.bz) / 2, this.wind.baseDir);
     this.scene.add(this.fleet.group);
     this.say("Race starts in 30 seconds. Be behind the start line at the gun!");
   }
@@ -389,7 +448,7 @@ export class Game {
    * Join a shared world: everyone in the room uses the same wind (direction, speed, seed) and the
    * same clock, so wind gusts and waves match on every screen. Race rooms lay the shared course.
    */
-  enterRoom(kind: "open" | "race", host: boolean, clock: number, wind: { dir: number; kn: number; seed: number }, slot: number) {
+  enterRoom(kind: "open" | "race", host: boolean, clock: number, wind: { dir: number; kn: number; seed: number; mode?: WindMode }, slot: number) {
     this.clearFleet();
     this.remote.clear();
     this.room = { kind, host };
@@ -397,23 +456,45 @@ export class Game {
     this.time = clock;
     this.roomClockBase = clock - performance.now() / 1000;
     this.wind.seed = wind.seed;
-    this.applyRoomWind(wind.dir, wind.kn);
+    this.applyRoomWind(wind.dir, wind.kn, wind.mode ?? "steady");
     this.waves.build(this.wind.baseDir, wind.seed);
     this.ocean.setWaves(this.waves);
     this.setCourse(windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir), false);
-    // Spread the players out behind the start line so nobody starts inside another boat.
+    this.placeAtStart(slot);
+    this.say(kind === "race" ? "You joined a race room. The host starts the race." : "You joined an open world. Sail anywhere!");
+  }
+
+  /** Put the boat in its own spot behind the start line, so nobody starts inside another boat. */
+  private placeAtStart(slot: number) {
     const w = this.wind.baseDir;
     const across = ((slot % 8) - 3.5) * 22;
-    this.boat.x = START.x + Math.cos(w) * across - Math.sin(w) * 30;
-    this.boat.z = START.z + Math.sin(w) * across + Math.cos(w) * 30;
-    this.boat.heading = w + Math.PI / 2;
-    this.boat.u = 1;
-    this.boat.v = 0;
-    this.say(kind === "race" ? "You joined a race room. The host starts the race." : "You joined an open world. Sail anywhere!");
+    const b = this.boat;
+    b.x = START.x + Math.cos(w) * across - Math.sin(w) * 30;
+    b.z = START.z + Math.sin(w) * across + Math.cos(w) * 30;
+    b.heading = w + Math.PI / 2;
+    b.u = 1;
+    b.v = 0;
+    b.yawRate = 0;
+    b.heel = 0;
+    b.heelRate = 0;
+    b.capsized = false;
+    this.float = createFloatState();
+    this.autopilot.disengage();
+  }
+
+  /** The room's host sent us (or everyone) back to the start line. */
+  resetToStart(slot: number, all: boolean) {
+    this.placeAtStart(slot);
+    if (all && this.fleet) {
+      const l = this.course.startLine;
+      this.fleet.resetTo((l.ax + l.bx) / 2, (l.az + l.bz) / 2, this.wind.baseDir);
+    }
+    this.say(all ? "The host sent everyone back to the start." : "The host sent you back to the start.");
   }
 
   leaveRoom() {
     this.room = null;
+    this.clearFleet();
     this.remote.clear();
     this.roomResults = [];
     this.course.reset();
@@ -423,20 +504,34 @@ export class Game {
     if (this.room) this.room.host = host;
   }
 
-  /** The room's wind (from the host): direction the wind blows from, degrees, and knots. */
-  applyRoomWind(dirDeg: number, kn: number) {
+  /** The room's wind (from the host): direction the wind blows from, degrees, knots, and mode. */
+  applyRoomWind(dirDeg: number, kn: number, mode?: WindMode) {
+    if (mode) this.wind.mode = mode;
     this.wind.baseDir = wrapPi(dirDeg * DEG);
     this.wind.baseSpeed = clamp(kn, 2, MAX_WIND_KN) * KNOT;
     this.targetSeaState = seaStateForWind(this.wind.baseSpeed);
     this.syncWindUniforms();
   }
 
-  /** The host started a race: lay the shared course and count down to the gun. */
-  startRoomRace(countdown: number) {
+  /**
+   * The host started a race: lay the shared course and count down to the gun. `bots` is non-empty
+   * only on the host's computer, which sails them and sends their boats to the others.
+   */
+  startRoomRace(countdown: number, bots: BotEntry[] = []) {
     this.roomResults = [];
     this.setCourse(windwardLeewardCourse(START.x, START.z - 40, this.wind.baseDir), false);
     this.course.startRace(countdown);
+    if (bots.length > 0 && this.room?.host) {
+      const l = this.course.startLine;
+      this.fleet = new Fleet(bots, this.course, countdown, (l.ax + l.bx) / 2, (l.az + l.bz) / 2, this.wind.baseDir);
+      this.scene.add(this.fleet.group);
+    }
     this.say(`Race starts in ${Math.round(countdown)} seconds. Be behind the start line at the gun!`);
+  }
+
+  /** The host's bots as boat states for the other players (empty for everyone else). */
+  botStates(): RemoteState[] {
+    return this.room?.host && this.fleet ? this.fleet.netStates() : [];
   }
 
   setRoomResults(results: RoomResult[]) {
@@ -487,6 +582,15 @@ export class Game {
     for (const p of this.remote.list()) {
       const done = finishOf(p.id);
       add(p.name, p.color, false, p.state.leg, p.state.x, p.state.z, done ? done.seconds : null);
+    }
+    // The host sails the bots itself (bot i has id -(i + 1) in the results).
+    if (this.fleet) {
+      const states = this.fleet.netStates();
+      this.fleet.bots.forEach((bot, i) => {
+        const done = finishOf(-(i + 1));
+        const s = states[i];
+        add(bot.skipper.name, bot.css, false, s.leg, s.x, s.z, done ? done.seconds : bot.skipper.course.finished ? bot.skipper.course.elapsed : null);
+      });
     }
     rows.sort((a, b) => b.key - a.key);
     return rows.map((r) => r.row);
@@ -584,6 +688,7 @@ export class Game {
     if (inp.wasPressed("Minus")) this.playerWind(0, -2 * big);
     if (inp.wasPressed("Equal")) this.playerWind(0, 2 * big);
     if (inp.wasPressed("KeyR") && inp.isDown("ShiftLeft", "ShiftRight") && !this.room) this.resetCourse();
+    if (inp.wasPressed("KeyV")) this.toggleWindMode();
     if (inp.wasPressed("KeyG") && this.room) this.onEvent?.({ type: "raceRequest" });
     else if (inp.wasPressed("KeyG")) {
       if (this.course.phase === "countdown" || (this.course.raceMode && this.course.phase === "racing")) this.stopRace();
@@ -700,27 +805,64 @@ export class Game {
     this.applyAutoTrim(dt);
     this.moveSails(dt);
 
-    // Surfing: the slope of the water along the boat pushes it forward or back.
-    const fx = Math.sin(b.heading);
-    const fz = -Math.cos(b.heading);
-    const hBow = this.waterHeight(b.x + fx * 3, b.z + fz * 3);
-    const hStern = this.waterHeight(b.x - fx * 3, b.z - fz * 3);
-    const waveForce = ((hStern - hBow) / 6) * this.spec.mass * 9.81 * 0.55;
+    // Float the hull on the waves first: how wet it is decides how much the water grips it.
+    // The sails' drive pushes the bow down (a pressed catamaran can bury its bows and pitchpole).
+    const fl = this.float;
+    const drive = this.forces && !b.capsized ? this.forces.forward : 0;
+    const bowDown = -drive * (this.spec.main.ceHeight * 0.9 + 0.4);
+    this.hydro.step(fl, b.heel, b.x, b.z, b.heading, this.waterHeight, dt, bowDown);
+    const grip = waterGrip(fl.wet);
+    // Landing after a jump: the water brakes the hull hard.
+    if (fl.landing > 0) {
+      const keep = slamSpeedFactor(fl.landing);
+      b.u *= keep;
+      b.v *= keep;
+      if (fl.landing > 2) this.say("Slam! The hull lands hard and loses speed.");
+    }
+    if (!b.capsized && isPitchpole(fl.pitch)) {
+      b.capsized = true;
+      this.say("Pitchpole! The bow dug in and the boat flipped. Hold U to right it.");
+    }
 
+    // Waves push the boat along (surfing), sideways, and turn it (more running with a big sea).
+    const loads = waveLoads(this.spec, b.x, b.z, b.heading, this.wind.baseDir + Math.PI, this.waterHeight);
+    this.waveYaw += (loads.yaw - this.waveYaw) * (1 - Math.exp(-dt / 0.25));
+    const surfing = loads.surge > 0.025 * this.spec.mass * 9.81 && b.u > hullSpeed(this.spec) * 0.85 && grip > 0.5 && !b.capsized;
+    this.surf = approach(this.surf, surfing ? 1 : 0, dt * (surfing ? 2 : 0.7));
+
+    const wasCapsized = b.capsized;
     this.accumulator += dt;
     while (this.accumulator >= PHYSICS_DT) {
       if (this.autopilot.engaged) {
         this.controls.rudder = this.autopilot.steer(b.heading, b.yawRate, Math.hypot(b.u, b.v), this.controls.rudder, PHYSICS_DT);
       }
-      this.forces = stepBoat(this.spec, b, this.controls, this.windNow.fromDir, this.windNow.speed, PHYSICS_DT, { waveForce });
+      this.forces = stepBoat(this.spec, b, this.controls, this.windNow.fromDir, this.windNow.speed, PHYSICS_DT, {
+        waveForce: loads.surge,
+        waveSway: loads.sway,
+        waveYaw: this.waveYaw,
+        wet: grip,
+      });
       this.accumulator -= PHYSICS_DT;
+    }
+    if (b.capsized && !wasCapsized) {
+      this.autopilot.disengage();
+      this.say("Capsized! Hold U for a few seconds to right the boat.");
+    }
+    // The crew rights the boat while U is held.
+    if (this.crew.update(b, this.input.isDown("KeyU"), dt)) {
+      fl.pitch = 0;
+      fl.pitchVel = 0;
+      fl.roll = 0;
+      fl.rollVel = 0;
+      this.say("Back on her feet! Trim the sails and sail on.");
     }
 
     if (this.fleet) {
-      for (const name of this.fleet.simulate(this.wind, this.time, dt, this.waterHeight)) {
-        if (!this.course.finished) this.say(`${name} has finished.`);
+      for (const f of this.fleet.simulate(this.wind, this.time, dt, this.waterHeight)) {
+        if (!this.course.finished) this.say(`${f.name} has finished.`);
+        if (this.room) this.onEvent?.({ type: "botFinished", index: f.index, seconds: f.seconds });
       }
-      this.fleet.separate(b);
+      this.fleet.separate(b, this.spec.loa);
     }
     // Other players: push our own boat out of theirs (each player does the same on their side).
     for (const o of this.remote.list()) {
@@ -740,7 +882,8 @@ export class Game {
     const passed = this.course.update(b.x, b.z, dt);
     if (passed >= 0 && passed < this.course.marks.length) this.say(`${this.course.marks[passed].name} rounded at ${clock(this.course.elapsed)}.`);
     if (passed === this.course.marks.length) {
-      const place = this.fleet ? this.fleet.standings(this.course, b.x, b.z).findIndex((r) => r.isPlayer) + 1 : 0;
+      const order = this.room?.kind === "race" ? this.roomStandings() : this.fleet ? this.fleet.standings(this.course, b.x, b.z) : [];
+      const place = order.findIndex((r) => r.isPlayer) + 1;
       this.say(place ? `Finished ${ordinal(place)} in ${clock(this.course.elapsed)}!` : `Finished in ${clock(this.course.elapsed)}!`);
       const multiplayer = this.room?.kind === "race" && this.course.raceMode;
       this.onEvent?.({
@@ -778,10 +921,9 @@ export class Game {
     const rx = Math.cos(b.heading);
     const rz = Math.sin(b.heading);
 
-    // Float the hull on the waves with Archimedes' law over a grid of hull columns.
+    // The hull floats on the waves (buoyancy is stepped with the physics in simulate()).
     const L = 2.9;
     const hBow = this.waterHeight(b.x + fx * L, b.z + fz * L);
-    if (dt > 0) this.hydro.step(this.float, b.heel, b.x, b.z, b.heading, this.waterHeight, dt);
     const fl = this.float;
 
     const g = this.yacht.group;
@@ -809,6 +951,8 @@ export class Game {
     }
 
     if (dt > 0) this.emitEffects(dt, hBow, fx, fz, rx, rz);
+    const surfAt = this.ocean.material.uniforms.uSurf.value as THREE.Vector4;
+    surfAt.set(b.x + fx * this.spec.loa * 0.6, b.z + fz * this.spec.loa * 0.6, this.surf, this.spec.loa * 1.6);
     this.spray.update(dt, this.waterHeight, (x, z) => this.foam.emit({ x, z, vx: 0, vz: 0, size: 0.7, strength: 0.9, maxLife: 0.25 }));
     this.fleet?.updateVisuals(t, dt, this.waterHeight, this.foam, this.camera.position.x, this.camera.position.z);
     this.remote.updateVisuals(t, dt, this.wind, this.waterHeight, this.foam);
@@ -821,7 +965,24 @@ export class Game {
     this.rig.update(dt || 1 / 60, g, b.heading, this.yacht.helmPosition(this.helmLocal), this.waterHeight);
     this.ocean.update(t, this.camera);
     this.env.sky.position.copy(this.camera.position);
+    this.updateUnderwater();
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Under the surface: murky blue fog, no sky, and the ocean seen from below. */
+  private updateUnderwater() {
+    const cam = this.camera.position;
+    const depth = this.waterHeight(cam.x, cam.z) - cam.y;
+    const under = depth > 0.02;
+    this.underwater = under;
+    this.env.sky.visible = !under;
+    this.scene.background = under ? this.underwaterColor : null;
+    // Deeper and in a storm (stirred-up water) it gets darker and murkier.
+    const storm = stormFactor(this.waves.seaState);
+    this.fog.color.setRGB(0.03 * (1 - 0.4 * storm), 0.2 - Math.min(0.12, depth * 0.01) - 0.06 * storm, 0.25 - Math.min(0.12, depth * 0.01) - 0.06 * storm);
+    this.underwaterColor.copy(this.fog.color);
+    this.fog.density = under ? 0.055 + 0.04 * storm : 0;
+    this.ocean.material.uniforms.uUnderColor.value.copy(this.fog.color);
   }
 
   private emitEffects(dt: number, hBow: number, fx: number, fz: number, rx: number, rz: number) {
@@ -831,38 +992,69 @@ export class Game {
     // Emission is per frame, so scale by frame time to look the same at any frame rate.
     const s = (speed / 3) * dt * 60;
 
-    if (speed > 0.25) {
+    if (speed > 0.25 && !b.capsized) {
       const shape = this.hullShape;
       const half = this.spec.loa / 2;
       const along = (sh: number) => half - sh * this.spec.loa; // station -> metres forward of centre
-      const emitAt = (fwd: number, lat: number, vOut: number, side: number, size: number, strength: number, maxLife: number) =>
+      const m = this.yacht.group.matrixWorld;
+      const p = this.tmpV;
+      // Is this hull point (local: x starboard, y up, z aft) in the water right now? Wake only comes
+      // from parts that touch the water: a stern or rudder lifted clear by a wave leaves nothing.
+      const wet = (x: number, y: number, z: number) => {
+        p.set(x, y, z).applyMatrix4(m);
+        return p.y < this.waterHeight(p.x, p.z) + 0.04;
+      };
+      const emitAt = (fwd: number, lat: number, vOut: number, side: number, size: number, strength: number, maxLife: number, swirl = 0) =>
         this.foam.emit({
           x: b.x + fx * fwd + rx * lat,
           z: b.z + fz * fwd + rz * lat,
-          vx: rx * side * vOut + rnd() * 0.1,
-          vz: rz * side * vOut + rnd() * 0.1,
+          vx: rx * (side * vOut + swirl) + rnd() * 0.1,
+          vz: rz * (side * vOut + swirl) + rnd() * 0.1,
           size,
           strength,
           maxLife,
         });
       const fast = clamp(speed / 3, 0, 1.6);
-      // A catamaran leaves two wakes, one from each hull.
+      // A catamaran leaves two wakes, one from each hull (and one from each rudder).
       for (const off of hullOffsets(this.spec)) {
-        // 1. A narrow turbulent strip straight behind the transom and rudder.
-        for (let i = 0; i < 2; i++) {
-          emitAt(along(1) - 0.1 - Math.random() * 0.3, off + rnd() * 0.35, 0, 1, 0.45 + speed * 0.04, 1.0 * s, 0.4);
+        const stern = along(1);
+        const transomHalf = shape.halfBeam(1) * 0.85;
+        // 1. The transom's two bottom corners: where the water lets go of the hull it leaves two
+        //    turbulent streaks (only while the transom edge is in the water).
+        for (const side of [-1, 1]) {
+          if (wet(off + side * transomHalf, -0.05, half)) {
+            emitAt(stern - 0.1 - Math.random() * 0.25, off + side * transomHalf, speed * 0.05, side, 0.34 + speed * 0.03, 0.7 * s, 0.5);
+          }
+        }
+        // 2. The rudder: a narrow strip of churned water with eddies peeling off left and right
+        //    (a little vortex street), stronger when the rudder is turned.
+        const rudderZ = -this.spec.rudderX;
+        if (wet(off, -0.15, rudderZ)) {
+          const bite = 1 + Math.abs(this.controls.rudder) * 3;
+          const swirlSide = Math.sin(this.time * (4 + speed)) > 0 ? 1 : -1;
+          emitAt(-rudderZ - 0.35 - Math.random() * 0.3, off + rnd() * 0.2, 0, 1, 0.32 + speed * 0.03, 0.9 * s * bite, 0.45, swirlSide * speed * 0.12);
         }
         for (const side of [-1, 1]) {
-          // 2. Thin lines along both sides: the water peeling off the hull at the stern quarters,
-          //    spreading out slowly so the two lines diverge behind the boat.
-          emitAt(along(0.97), off + side * shape.halfBeam(0.97) * 0.92, speed * 0.14, side, 0.36, 0.75 * s * fast, 0.9);
-          // Breaking bow wave at the shoulder: a short streak that is pushed outward (Kelvin arm).
-          emitAt(along(0.2), off + side * shape.halfBeam(0.2) * 0.95, speed * 0.3, side, 0.34, 0.45 * s * fast * fast, 0.7);
+          // 3. Thin lines from the stern quarters, spreading out so the two lines diverge behind the boat.
+          const qx = off + side * shape.halfBeam(0.97) * 0.92;
+          if (wet(qx, -0.03, half * 0.94)) emitAt(along(0.97), qx, speed * 0.14, side, 0.36, 0.75 * s * fast, 0.9);
+          // Breaking bow wave at the shoulder: a short streak pushed outward (Kelvin arm).
+          const bx = off + side * shape.halfBeam(0.2) * 0.95;
+          if (wet(bx, 0, -half * 0.6)) emitAt(along(0.2), bx, speed * 0.3, side, 0.34, 0.45 * s * fast * fast, 0.7);
           // Wash hugging the hull side between the shoulder and the quarter.
           const st = 0.3 + Math.random() * 0.6;
-          emitAt(along(st), off + side * shape.halfBeam(st) * 0.9, 0.15, side, 0.3, 0.3 * s * fast, 0.35);
-          // 3. A little foam where the stem cuts the water.
-          emitAt(along(0.03), off + side * 0.12, speed * 0.2, side, 0.3, 0.4 * s * fast * fast, 0.3);
+          const wx = off + side * shape.halfBeam(st) * 0.9;
+          if (wet(wx, 0, -half + st * this.spec.loa)) emitAt(along(st), wx, 0.15, side, 0.3, 0.3 * s * fast, 0.35);
+          // 4. A little foam where the stem cuts the water.
+          if (wet(off, 0.05, -half + 0.15)) emitAt(along(0.03), off + side * 0.12, speed * 0.2, side, 0.3, 0.4 * s * fast * fast, 0.3);
+        }
+      }
+      // Surfing: the bow wave turns into a sheet of white water rolling off both sides and the face
+      // curls ahead of the bow.
+      if (this.surf > 0.05) {
+        for (const side of [-1, 1]) {
+          emitAt(along(0.1) + Math.random() * 2, side * (this.spec.beam * 0.5 + Math.random() * 1.2), speed * 0.35, side, 0.6, 1.4 * s * this.surf, 1.2);
+          emitAt(along(-0.15) + rnd() * 2, side * Math.random() * this.spec.beam, 0, side, 0.7, 0.8 * s * this.surf, 0.8, side * speed * 0.15);
         }
       }
     }
@@ -968,6 +1160,12 @@ export class Game {
       },
       autoTrim: this.autoTrim,
       autopilot: { engaged: this.autopilot.engaged, targetDeg: wrap360(this.autopilot.target / DEG) },
+      capsized: Boolean(b.capsized),
+      rightingProgress: this.crew.progress,
+      surfing: this.surf > 0.5,
+      airborne: this.float.wet < 0.08,
+      underwater: this.underwater,
+      windMode: this.wind.mode,
       motorOn: this.controls.motorOn,
       throttle: this.controls.throttle,
       camera: this.rig.mode,
@@ -989,7 +1187,7 @@ export class Game {
         started: cs.started,
         index: cs.nextIndex,
         total: cs.total,
-        standings: this.fleet ? this.fleet.standings(this.course, b.x, b.z) : this.room?.kind === "race" ? this.roomStandings() : [],
+        standings: this.room?.kind === "race" ? this.roomStandings() : this.fleet ? this.fleet.standings(this.course, b.x, b.z) : [],
       },
       room: this.room ? { ...this.room } : null,
       message: this.messageTimer > 0 ? this.message : "",
@@ -1001,6 +1199,7 @@ export class Game {
   private hint(twa: number, main: SailState, jib: SailState): string {
     const b = this.boat;
     const speed = Math.hypot(b.u, b.v);
+    if (b.capsized) return "Capsized! Hold U for a few seconds: the crew pulls the boat back upright.";
     if (this.controls.motorOn) return "Motor on: E / Q throttle, X to idle, M to stop the engine.";
     if (Math.abs(twa) < 32 * DEG && speed < 1.2) return "In irons: the bow points into the wind. Steer away with A / D until the sails fill.";
     const windKn = this.windNow.speed / KNOT;

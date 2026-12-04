@@ -1,10 +1,11 @@
 /*
-Multiplayer lobby on the start screen: the list of open rooms, a form to create a room (open world
-or race), and join by code. Needs a logged-in player. Talks through net/multiplayer.ts.
+Multiplayer lobby on the start screen: the list of current rooms (refreshed every few seconds), a
+form to create a room (open world or race), and join by room name or code. Needs a logged-in player.
+Talks through net/multiplayer.ts.
 Edit this file to change the lobby. Copy it for another list-and-join screen.
 */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MpState, RoomKind } from "../net/multiplayer";
 
 interface Props {
@@ -16,10 +17,27 @@ interface Props {
   onLeave: () => void;
 }
 
+/** How often the room list refreshes while the lobby is open, ms. */
+const REFRESH_MS = 4000;
+
 export function LobbyPanel({ loggedIn, mp, onList, onCreate, onJoin, onLeave }: Props) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<RoomKind>("race");
   const [code, setCode] = useState("");
+  const connected = loggedIn && mp.status === "connected";
+  // The page passes a new onList on every render; the timer below always calls the latest one.
+  const listRef = useRef(onList);
+  useEffect(() => {
+    listRef.current = onList;
+  });
+
+  // Keep the list of rooms fresh while this panel is open.
+  useEffect(() => {
+    if (!connected) return;
+    listRef.current();
+    const timer = window.setInterval(() => listRef.current(), REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [connected]);
 
   if (!loggedIn) {
     return <p className="rounded-2xl bg-white/5 px-3 py-3 text-sm text-white/75 ring-1 ring-white/10">Log in or sign up above to sail with other people.</p>;
@@ -60,7 +78,8 @@ export function LobbyPanel({ loggedIn, mp, onList, onCreate, onJoin, onLeave }: 
               <span>
                 <b>{r.name}</b>{" "}
                 <span className="text-white/50">
-                  · {r.kind === "race" ? "Race" : "Open world"} · {r.players}/{r.max} · {r.phase}
+                  · {r.kind === "race" ? "Race" : "Open world"} · {r.players}/{r.max}
+                  {r.bots ? ` + ${r.bots} bots` : ""} · {r.phase}
                 </span>
               </span>
               <button type="button" className={btn} disabled={r.players >= r.max || mp.room?.code === r.code} onClick={() => onJoin(r.code)}>
@@ -101,15 +120,15 @@ export function LobbyPanel({ loggedIn, mp, onList, onCreate, onJoin, onLeave }: 
         }}
       >
         <input
-          className={`${input} w-32 font-mono uppercase`}
-          placeholder="CODE"
-          aria-label="Room code"
-          maxLength={5}
+          className={`${input} min-w-0 flex-1`}
+          placeholder="Room name or code"
+          aria-label="Room name or code"
+          maxLength={30}
           value={code}
           onChange={(e) => setCode(e.target.value)}
         />
         <button type="submit" className={btn}>
-          Join by code
+          Join room
         </button>
       </form>
     </section>

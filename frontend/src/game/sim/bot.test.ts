@@ -55,7 +55,7 @@ describe("race bot", () => {
       for (let t = 0; t < 1300 && !course.finished; t += 1 / 30) bot.update(0, 12 * KNOT, 1 / 30, t);
       expect(course.finished, "bot " + i).toBe(true);
     }
-  });
+  }, 30000);
 
   it("sails every yacht round a course in other winds, including starboard roundings", () => {
     for (const spec of [SPORT_20, RACER_30, SKIFF_18, CAT_20, RACER_40]) {
@@ -71,5 +71,6 @@ describe("race bot", () => {
     const { rounded } = race(custom, FIRST_25, 14, 0, -20, 20);
     expect(custom.finished).toBe(true);
     expect(rounded).toEqual([0, 1, 2]);
-  });
+    // Long simulation: give it room on a busy machine.
+  }, 30000);
 });

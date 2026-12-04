@@ -1,12 +1,15 @@
 /*
-Other players' boats in a multiplayer room: their 3D yachts, name tags and wakes. Boat states arrive
+Other players' boats in a multiplayer room (and the host's race bots, with negative ids): their 3D
+yachts in the colours each player chose, name tags and wakes. Boat states arrive
 about ten times a second over the websocket; each boat is drawn a little in the past (DELAY) and
 smoothly interpolated between the two states around that moment, so it glides instead of jumping.
 Edit this file to change how remote boats look or move. Copy it for other networked objects.
 */
 
 import * as THREE from "three";
-import { makeLabel } from "./fleet";
+import type { BoatColors } from "../shared/types";
+import { BOT_CREWS, makeLabel } from "./fleet";
+import { toLook } from "./shop/colors";
 import type { FoamField } from "./render/foam";
 import { YachtModel } from "./render/yachtModel";
 import { apparentWind, createBoatState, type SailResult } from "./sim/boat";
@@ -43,7 +46,17 @@ interface Snapshot {
 export const DELAY = 0.2;
 /** Colours for other players' name tags and map dots. */
 const COLORS = ["#f472b6", "#fb923c", "#a78bfa", "#2dd4bf", "#f87171", "#a3e635", "#e879f9", "#fde047"];
-const HULLS = [0xd9467a, 0xe0782b, 0x6d4fc2, 0x1e9e8c, 0xc23b3b, 0x7aa82a, 0xb43cc2, 0xe3c234];
+
+/** Bot i in a room has id -(i + 1). */
+export function isBotId(id: number) {
+  return id < 0;
+}
+
+/** Name-tag colour for a player or a bot. A player with a painted hull gets that colour. */
+function tagColor(id: number, colors: BoatColors | null) {
+  if (isBotId(id)) return BOT_CREWS[(-id - 1) % BOT_CREWS.length].css;
+  return colors?.hull && colors.hull !== "#eeeeea" && colors.hull !== "#22252b" ? colors.hull : COLORS[id % COLORS.length];
+}
 
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 
@@ -83,6 +96,8 @@ interface RemoteBoat {
   id: number;
   name: string;
   spec: YachtSpec;
+  /** Colours the model was built with, as a key to notice changes. */
+  lookKey: string;
   color: string;
   model: YachtModel;
   label: THREE.Sprite;
@@ -96,18 +111,25 @@ export class RemoteFleet {
   group = new THREE.Group();
   private boats = new Map<number, RemoteBoat>();
 
-  /** Add a player, or rebuild their boat if they switched yachts. */
-  setPlayer(id: number, name: string, yachtId: string) {
+  /** Add a player (or a bot), or rebuild their boat if they switched yachts or colours. */
+  setPlayer(id: number, name: string, yachtId: string, colors: BoatColors | null = null) {
     const old = this.boats.get(id);
-    if (old && old.spec.id === yachtId && old.name === name) return;
+    const lookKey = isBotId(id) ? "bot" : `${colors?.hull ?? ""}|${colors?.sail ?? ""}`;
+    if (old && old.spec.id === yachtId && old.name === name && old.lookKey === lookKey) return;
     const snaps = old?.snaps ?? [];
     if (old) this.removeBoat(old);
     const spec = yachtById(yachtId);
-    const color = COLORS[id % COLORS.length];
-    const model = new YachtModel(spec, HULLS[id % HULLS.length]);
+    const color = tagColor(id, colors);
+    const look = isBotId(id) ? { hull: BOT_CREWS[(-id - 1) % BOT_CREWS.length].hull } : toLook(colors);
+    const model = new YachtModel(spec, look);
     const label = makeLabel(name, color);
     this.group.add(model.group, label);
-    this.boats.set(id, { id, name, spec, color, model, label, hydro: new Hydrostatics(spec), float: createFloatState(), snaps, shown: null });
+    this.boats.set(id, { id, name, spec, lookKey, color, model, label, hydro: new Hydrostatics(spec), float: createFloatState(), snaps, shown: null });
+  }
+
+  /** Remove every bot (negative id), e.g. when the host's race ends or the host changes. */
+  clearBots() {
+    for (const id of [...this.boats.keys()]) if (isBotId(id)) this.remove(id);
   }
 
   remove(id: number) {
@@ -126,8 +148,8 @@ export class RemoteFleet {
   }
 
   /** A new state from the network. `now` is local time in seconds. */
-  receive(id: number, name: string, yachtId: string, s: RemoteState, now = performance.now() / 1000) {
-    this.setPlayer(id, name, yachtId);
+  receive(id: number, name: string, yachtId: string, s: RemoteState, colors: BoatColors | null = null, now = performance.now() / 1000) {
+    this.setPlayer(id, name, yachtId, colors);
     const b = this.boats.get(id)!;
     b.snaps.push({ t: now, s });
     // Keep about two seconds of history.
