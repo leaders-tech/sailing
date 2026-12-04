@@ -88,6 +88,7 @@ test("two players meet in a race room and start a race together", async ({ brows
   expect(code).toMatch(/^[A-Z]{5}$/);
   // The host adds a bot to the race.
   await hostPanel.getByRole("button", { name: "Add bot" }).click();
+  await expect(hostPanel.getByRole("alert")).toHaveCount(0);
   await expect(hostPanel.getByTestId("room-bots")).toContainText("Albatross", { timeout: 30_000 });
 
   await openGame(guest);

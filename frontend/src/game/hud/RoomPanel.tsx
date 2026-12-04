@@ -122,6 +122,11 @@ export function RoomPanel({ mp, onStartRace, onLeave, onReset, onBots }: Props) 
           </tbody>
         </table>
       ) : null}
+      {mp.error ? (
+        <p role="alert" className="mt-2 rounded-lg bg-rose-500/25 px-2 py-1 text-xs text-rose-100">
+          {mp.error}
+        </p>
+      ) : null}
       {mp.reward ? (
         <p className="mt-2 rounded-lg bg-amber-400/20 px-2 py-1 text-xs text-amber-100">
           You won {mp.reward.coins} coins! You have {mp.reward.total} now.
