@@ -38,7 +38,9 @@ async def test_shop_requires_login(client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_buy_needs_enough_coins_then_selects_boat(client, create_user, auth_headers) -> None:
+async def test_buy_needs_enough_coins_then_selects_boat(client, create_user, auth_headers, monkeypatch) -> None:
+    # Every boat is free right now; give one a price to check the buying rules still work.
+    monkeypatch.setitem(BOAT_PRICES, "sport20", 300)
     user_id = await _login_new(client, create_user, auth_headers)
     poor = await client.post("/api/shop/buy", json={"boat_id": "sport20"}, headers=auth_headers)
     assert poor.status == 400
@@ -58,14 +60,26 @@ async def test_buy_needs_enough_coins_then_selects_boat(client, create_user, aut
 
 
 @pytest.mark.asyncio
-async def test_select_only_owned_known_boats(client, create_user, auth_headers) -> None:
+async def test_select_only_owned_known_boats(client, create_user, auth_headers, monkeypatch) -> None:
     await _login_new(client, create_user, auth_headers)
+    monkeypatch.setitem(BOAT_PRICES, "cat20", 1200)
     not_owned = await client.post("/api/shop/select", json={"boat_id": "cat20"}, headers=auth_headers)
     assert not_owned.status == 400
     unknown = await client.post("/api/shop/select", json={"boat_id": "spaceship"}, headers=auth_headers)
     assert unknown.status == 400
     starter = await client.post("/api/shop/select", json={"boat_id": "cruiser25"}, headers=auth_headers)
     assert starter.status == 200
+
+
+@pytest.mark.asyncio
+async def test_every_boat_is_free_to_sail(client, create_user, auth_headers) -> None:
+    await _login_new(client, create_user, auth_headers)
+    assert all(price == 0 for price in BOAT_PRICES.values())
+    chosen = await client.post("/api/shop/select", json={"boat_id": "racer40"}, headers=auth_headers)
+    assert chosen.status == 200
+    wallet = (await chosen.json())["data"]["wallet"]
+    assert wallet["selected"] == "racer40"
+    assert wallet["coins"] == 0
 
 
 @pytest.mark.asyncio

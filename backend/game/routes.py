@@ -59,6 +59,9 @@ async def shop_select(request: web.Request) -> web.Response:
     if not is_known_boat(boat_id):
         raise AppError(400, "bad_request", "Unknown boat.")
     db = request.app[DB]
+    # A free boat counts as owned: add it to the player's boats before choosing it.
+    if BOAT_PRICES[str(boat_id)] == 0:
+        await buy_boat(db, user["id"], str(boat_id), 0)
     if not await select_boat(db, user["id"], str(boat_id)):
         raise AppError(400, "not_owned", "Buy this boat first.")
     return ok({"wallet": _public(await get_profile(db, user["id"]))})

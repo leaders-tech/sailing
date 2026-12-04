@@ -9,11 +9,11 @@ from __future__ import annotations
 # The server decides prices, so a player cannot buy a boat cheaper by changing the browser code.
 BOAT_PRICES: dict[str, int] = {
     "cruiser25": 0,
-    "sport20": 300,
-    "skiff18": 500,
-    "racer30": 700,
-    "cat20": 1200,
-    "racer40": 1500,
+    "sport20": 0,
+    "skiff18": 0,
+    "racer30": 0,
+    "cat20": 0,
+    "racer40": 0,
 }
 
 # Every new player gets this boat for free.
