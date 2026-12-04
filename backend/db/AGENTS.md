@@ -5,7 +5,7 @@
 - This database layer is a starter template. No demo table, query, seed data, migration example, or helper must be kept merely because it came with the template.
 - Replace or remove starter schema and queries as needed for the user's application. Preserve actual user data when changing an application database.
 - With every database feature request, update the ownership inventory here and in the root and backend `AGENTS.md` files. Say which tables and modules are still examples and which now belong to the user's application.
-- User application: `users` and `refresh_sessions` (now used for game accounts), `player_profiles` and `owned_boats` (`backend/migrations/004_create_player_profiles.py`, queries in `players.py`: coins, chosen boat, owned boats, last solo reward time).
+- User application: `users` and `refresh_sessions` (now used for game accounts), `player_profiles` and `owned_boats` (`backend/migrations/004_create_player_profiles.py`, `005_add_boat_colors.py`; queries in `players.py`: coins, chosen boat, hull and sail colours, owned boats, last solo reward time).
 - Remaining template: the example `notes` table and `notes.py`, and the dev seed user in `seed.py`.
 - When no template parts remain, remove all template inventories, wording, and template-only rules here. Keep only instructions for the application database.
 
