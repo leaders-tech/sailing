@@ -119,9 +119,9 @@ describe("new boats", () => {
 });
 
 describe("boat shop data", () => {
-  it("has unique ids, one free starter boat, and stats from 1 to 10", () => {
+  it("has unique ids, every boat free, and stats from 1 to 10", () => {
     expect(new Set(YACHTS.map((y) => y.id)).size).toBe(YACHTS.length);
-    expect(YACHTS.filter((y) => y.price === 0).map((y) => y.id)).toEqual([FIRST_25.id]);
+    expect(YACHTS.every((y) => y.price === 0)).toBe(true);
     for (const y of YACHTS) {
       for (const v of Object.values(y.stats)) {
         expect(v, y.name).toBeGreaterThanOrEqual(1);

@@ -26,12 +26,10 @@ describe("guest wallet", () => {
     expect(loadGuestWallet(memoryStorage())).toEqual(starterWallet());
   });
 
-  it("buys a boat only with enough coins, then sails it", () => {
-    const poor = guestBuy(starterWallet(), "sport20");
-    expect(poor).toBe("Not enough coins for this boat yet.");
-    const rich = guestBuy({ ...starterWallet(), coins: 350 }, "sport20");
-    expect(rich).toEqual({ coins: 50, owned: ["cruiser25", "sport20"], selected: "sport20" });
-    expect(guestSelect(starterWallet(), "cat20")).toBe("Buy this boat first.");
+  it("sails any free boat without buying it, and keeps coins", () => {
+    expect(guestSelect(starterWallet(), "cat20")).toEqual({ coins: 0, owned: ["cruiser25"], selected: "cat20" });
+    expect(guestBuy({ ...starterWallet(), coins: 50 }, "sport20")).toEqual({ coins: 50, owned: ["cruiser25", "sport20"], selected: "sport20" });
+    expect(guestSelect(starterWallet(), "spaceship")).toBe("Unknown boat.");
   });
 
   it("saves and loads, and repairs broken data", () => {

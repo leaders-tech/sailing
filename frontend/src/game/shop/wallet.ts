@@ -23,7 +23,8 @@ export function loadGuestWallet(storage: Storage | undefined = globalThis.localS
     const owned = Array.isArray(data.owned) ? data.owned.filter((id) => typeof id === "string" && known.has(id)) : [];
     if (!owned.includes(FIRST_25.id)) owned.unshift(FIRST_25.id);
     const coins = typeof data.coins === "number" && Number.isFinite(data.coins) && data.coins >= 0 ? Math.floor(data.coins) : 0;
-    const selected = typeof data.selected === "string" && owned.includes(data.selected) ? data.selected : FIRST_25.id;
+    const free = (id: string) => yachtById(id).id === id && yachtById(id).price === 0;
+    const selected = typeof data.selected === "string" && (owned.includes(data.selected) || free(data.selected)) ? data.selected : FIRST_25.id;
     return { coins, owned, selected };
   } catch {
     return starterWallet();
@@ -48,6 +49,9 @@ export function guestBuy(wallet: Wallet, boatId: string): Wallet | string {
 }
 
 export function guestSelect(wallet: Wallet, boatId: string): Wallet | string {
-  if (!wallet.owned.includes(boatId)) return "Buy this boat first.";
+  const spec = yachtById(boatId);
+  if (spec.id !== boatId) return "Unknown boat.";
+  // A free boat counts as owned without buying it.
+  if (!wallet.owned.includes(boatId) && spec.price > 0) return "Buy this boat first.";
   return { ...wallet, selected: boatId };
 }

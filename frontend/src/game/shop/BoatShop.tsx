@@ -34,7 +34,8 @@ export function BoatShop({ wallet, error, onBuy, onSelect }: Props) {
       {error ? <p className="mt-2 rounded-xl bg-rose-500/20 px-3 py-2 text-sm text-rose-200">{error}</p> : null}
       <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {YACHTS.map((y) => {
-          const owned = wallet.owned.includes(y.id);
+          // Free boats need no buying: every player can sail them.
+          const owned = y.price === 0 || wallet.owned.includes(y.id);
           const selected = wallet.selected === y.id;
           const affordable = wallet.coins >= y.price;
           return (

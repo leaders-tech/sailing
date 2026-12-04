@@ -1,6 +1,6 @@
 /*
 This file checks that the sailing game page loads, starts, and responds to the keyboard:
-the boat shop (guest coins buy a boat), steering, autopilot, sail furling, the gennaker, the map, and a race against bots.
+the boat shop (every boat is free to pick), steering, autopilot, sail furling, the gennaker, the map, and a race against bots.
 Edit this file when the start screen, HUD, or game controls change.
 Copy a test pattern here when you add another game mode or screen.
 */
@@ -21,14 +21,14 @@ test("game starts and the boat sails", async ({ page }) => {
   await page.goto("/");
   // The 3D engine is a large lazy chunk; the first dev-server load can take a while.
   await expect(page.getByRole("heading", { name: "Windward" })).toBeVisible({ timeout: 45_000 });
-  // Boat shop: buy the Racer 30 with guest coins; the catamaran is still too expensive.
+  // Boat shop: every boat is free, so the guest just picks the Racer 30 and keeps the coins.
   await page.getByRole("tab", { name: "Boat shop" }).click();
   await expect(page.getByTestId("coins")).toHaveText("800 coins");
-  await expect(page.getByTestId("boat-cat20").getByRole("button", { name: /Need 400 more coins/ })).toBeDisabled();
-  await page.getByTestId("boat-racer30").getByRole("button", { name: "Buy for 700" }).click();
+  await expect(page.getByTestId("boat-cat20")).toContainText("Free");
+  await page.getByTestId("boat-racer30").getByRole("button", { name: "Sail this boat" }).click();
   await expect(page.getByTestId("boat-racer30")).toContainText("Your boat");
-  await expect(page.getByTestId("coins")).toHaveText("100 coins");
-  // The purchase is kept in the browser.
+  await expect(page.getByTestId("coins")).toHaveText("800 coins");
+  // The choice is kept in the browser.
   await page.reload();
   await page.getByRole("tab", { name: "Boat shop" }).click();
   await expect(page.getByTestId("boat-racer30")).toContainText("Your boat");
