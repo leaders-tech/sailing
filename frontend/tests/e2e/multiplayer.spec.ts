@@ -79,7 +79,7 @@ test("two players meet in a race room and start a race together", async ({ brows
   await signUp(host, `host${stamp}`);
   await host.getByRole("tab", { name: "Multiplayer" }).click();
   await expect(host.getByText("Server: connected")).toBeVisible({ timeout: 30_000 });
-  await host.getByLabel("Room name").fill(`Regatta ${stamp}`);
+  await host.getByLabel("Room name", { exact: true }).fill(`Regatta ${stamp}`);
   await host.getByLabel("Room type").selectOption("race");
   await host.getByRole("button", { name: "Create room" }).click();
   const hostPanel = host.getByTestId("room-panel");

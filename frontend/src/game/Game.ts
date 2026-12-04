@@ -304,7 +304,7 @@ export class Game {
     this.rebuildModel();
     this.hydro = new Hydrostatics(spec);
     this.hullShape = hullShape(spec);
-    this.float = createFloatState();
+    this.settleFloat();
     this.clearFleet();
     this.boat.u = 0;
     this.boat.v = 0;
@@ -478,8 +478,14 @@ export class Game {
     b.heel = 0;
     b.heelRate = 0;
     b.capsized = false;
-    this.float = createFloatState();
+    this.settleFloat();
     this.autopilot.disengage();
+  }
+
+  /** Start the hull floating at the local water level, so it does not drop or pop out of the sea. */
+  private settleFloat() {
+    this.float = createFloatState();
+    this.float.heave = this.waterHeight(this.boat.x, this.boat.z);
   }
 
   /** The room's host sent us (or everyone) back to the start line. */
@@ -817,7 +823,7 @@ export class Game {
       const keep = slamSpeedFactor(fl.landing);
       b.u *= keep;
       b.v *= keep;
-      if (fl.landing > 2) this.say("Slam! The hull lands hard and loses speed.");
+      if (fl.landing > 2.5 && b.u > 2) this.say("Slam! The hull lands hard and loses speed.");
     }
     if (!b.capsized && isPitchpole(fl.pitch)) {
       b.capsized = true;
@@ -981,7 +987,7 @@ export class Game {
     const storm = stormFactor(this.waves.seaState);
     this.fog.color.setRGB(0.03 * (1 - 0.4 * storm), 0.2 - Math.min(0.12, depth * 0.01) - 0.06 * storm, 0.25 - Math.min(0.12, depth * 0.01) - 0.06 * storm);
     this.underwaterColor.copy(this.fog.color);
-    this.fog.density = under ? 0.055 + 0.04 * storm : 0;
+    this.fog.density = under ? 0.03 + 0.04 * storm : 0;
     this.ocean.material.uniforms.uUnderColor.value.copy(this.fog.color);
   }
 
