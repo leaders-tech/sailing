@@ -32,10 +32,10 @@ from aiohttp import WSMsgType, web
 from backend.app_keys import DB, ROOMS, WS_HUB
 from backend.auth.access import require_user
 from backend.db.players import add_coins
+from backend.game.colors import clean_colors
 from backend.game.rewards import coins_for_place
 from backend.http.middleware import require_allowed_origin
 from backend.http.rate_limit import RateLimiter
-from backend.game.colors import clean_colors
 from backend.ws.rooms import Player, Room, RoomError, RoomManager
 
 LOGGER = logging.getLogger("backend.ws")
