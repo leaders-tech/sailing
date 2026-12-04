@@ -32,6 +32,12 @@ const AIR_DAMP = 30;
 const SMOOTH_PUSH = 0.5;
 /** Spring toward the designed flying shape, 1/s². */
 const SHAPE_PULL = 20;
+/**
+ * Extra pull, 1/s², on cloth that has folded through itself: a patch whose surface faces the other
+ * way from the same patch of the designed shape. Without it a fold made while flogging or gybing
+ * can stay stuck in a filled sail, and the sail looks tangled.
+ */
+const UNTANGLE_PULL = 220;
 /** Depth of the designed belly as a fraction of the foot length. */
 const BELLY = 0.22;
 // The drawn mesh has twice the simulated resolution: in-between points come from a smooth
@@ -77,6 +83,8 @@ export class GennakerCloth {
   private target: Float32Array;
   private renderPos: Float32Array;
   private rowTmp: Float32Array;
+  private tangled: Uint8Array; // 1 = this particle sits on a folded patch
+  private tangledCount = 0;
   private restU: Float32Array; // rest lengths of constraints, before scaling
   private cons: Int32Array; // pairs of particle indices
   private g: GennakerGeometry;
@@ -95,6 +103,7 @@ export class GennakerCloth {
     this.target = new Float32Array(n * 3);
     this.renderPos = new Float32Array(RU * RV * 3);
     this.rowTmp = new Float32Array(RU * NV * 3);
+    this.tangled = new Uint8Array(n);
 
     // Flat design shape: tack at (0, 0), head straight up the luff, clew found from the three sides.
     const leech = Math.sqrt(g.luff * g.luff + g.foot * g.foot) * 0.9;
@@ -261,7 +270,9 @@ export class GennakerCloth {
     // wind pressure still shapes the cloth, but the spring stops a big sail from folding through
     // itself and getting stuck flapping on deep angles. A flogging sail is not held.
     const shapeK = SHAPE_PULL * (1 - flog);
-    if (shapeK > 0) this.buildTargetShape(tack, head, clewTarget, wx, wz, s);
+    // Folds are undone whenever the sail is not fully flogging; a flogging sail may fold freely.
+    const fixK = UNTANGLE_PULL * (1 - flog);
+    if (shapeK > 0 || fixK > 0) this.buildTargetShape(tack, head, clewTarget, wx, wz, s);
 
     this.accumulator = Math.min(this.accumulator + Math.min(input.dt, 0.05), SUBSTEP * 4);
     const p = this.pos;
@@ -287,6 +298,7 @@ export class GennakerCloth {
         gz = -gz;
       }
       const gl = Math.hypot(gx, gy, gz) || 1;
+      if (fixK > 0) this.markTangled();
       const gxn = gx / gl;
       const gyn = gy / gl;
       const gzn = gz / gl;
@@ -342,10 +354,12 @@ export class GennakerCloth {
           const vn = ((x - q[o]) * nx + (y - q[o + 1]) * ny + (z - q[o + 2]) * nz) / SUBSTEP;
           const fd = f - AIR_DAMP * (1 - flog * 0.9) * vn;
           const t = this.target;
-          const ax = nx * fd + (shapeK > 0 ? (t[o] - x) * shapeK : 0);
-          const ay = ny * fd - 9.81 + (shapeK > 0 ? (t[o + 1] - y) * shapeK : 0);
-          const az = nz * fd + (shapeK > 0 ? (t[o + 2] - z) * shapeK : 0);
-          const damp = 0.975;
+          const k = shapeK + (fixK > 0 && this.tangled[i] ? fixK : 0);
+          const ax = nx * fd + (k > 0 ? (t[o] - x) * k : 0);
+          const ay = ny * fd - 9.81 + (k > 0 ? (t[o + 1] - y) * k : 0);
+          const az = nz * fd + (k > 0 ? (t[o + 2] - z) * k : 0);
+          // A folded patch is also slowed down, so the pull settles it instead of making it swing.
+          const damp = this.tangled[i] && fixK > 0 ? 0.9 : 0.975;
           p[o] = x + (x - q[o]) * damp + ax * h2;
           p[o + 1] = y + (y - q[o + 1]) * damp + ay * h2;
           p[o + 2] = z + (z - q[o + 2]) * damp + az * h2;
@@ -397,6 +411,53 @@ export class GennakerCloth {
     lp.setXYZ(0, p[co], p[co + 1], p[co + 2]);
     lp.setXYZ(1, block.x, block.y, block.z);
     lp.needsUpdate = true;
+  }
+
+  /** How many cloth patches are folded through themselves right now. Read only: used by tests. */
+  get foldedPatches(): number {
+    return this.tangledCount;
+  }
+
+  /**
+   * Mark the particles of every patch whose surface faces the other way from the same patch of the
+   * designed shape (`target`). Those patches have folded through the sail.
+   */
+  private markTangled() {
+    const p = this.pos;
+    const t = this.target;
+    this.tangled.fill(0);
+    let count = 0;
+    const cross = (a: Float32Array, o: number, r: number, u: number, out: number[]) => {
+      const tx = a[r] - a[o];
+      const ty = a[r + 1] - a[o + 1];
+      const tz = a[r + 2] - a[o + 2];
+      const sx = a[u] - a[o];
+      const sy = a[u + 1] - a[o + 1];
+      const sz = a[u + 2] - a[o + 2];
+      out[0] = ty * sz - tz * sy;
+      out[1] = tz * sx - tx * sz;
+      out[2] = tx * sy - ty * sx;
+    };
+    const na = [0, 0, 0];
+    const nb = [0, 0, 0];
+    for (let v = 0; v < NV - 1; v++) {
+      for (let u = 0; u < NU - 1; u++) {
+        const i = v * NU + u;
+        const o = i * 3;
+        const r = o + 3;
+        const up = o + NU * 3;
+        cross(p, o, r, up, na);
+        cross(t, o, r, up, nb);
+        if (na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] < 0) {
+          count++;
+          this.tangled[i] = 1;
+          this.tangled[i + 1] = 1;
+          this.tangled[i + NU] = 1;
+          this.tangled[i + NU + 1] = 1;
+        }
+      }
+    }
+    this.tangledCount = count;
   }
 
   /** Fill `target` with the designed flying shape (see update). */
