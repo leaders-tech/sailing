@@ -6,6 +6,8 @@ moments move three rigid-body motions: heave (up/down), pitch, and extra roll fr
 Heel from boat.ts is an input, so a heeled hull immerses its lee side and rises instead of sinking.
 Added mass and water damping only act on the wet part of the hull, so a hull that leaves a crest
 falls with full gravity, and damping uses the speed relative to the moving water surface.
+How wet the hull is (`wet`) and how hard it lands after a jump (`landing`) feed boat.ts and seaway.ts,
+and an extra bow-down moment from the sails lets a pressed catamaran bury its bows and pitchpole.
 Edit this file to change how the boat floats. Copy its test file when adding another hull model.
 */
 
@@ -60,10 +62,17 @@ export interface FloatState {
   waterPitch: number;
   /** False until the first step has measured the water. */
   hasWater: boolean;
+  /** 0 = flying clear of the water, 1 = floating normally (after the last step). */
+  wet: number;
+  /** Downward speed relative to the water when the hull landed during the last step, m/s (0 = no landing). */
+  landing: number;
 }
 
+/** Steepest pitch the hull can reach, rad (past ~62° it pitchpoles, see capsize.ts). */
+export const MAX_PITCH = 1.5;
+
 export function createFloatState(): FloatState {
-  return { heave: 0, heaveVel: 0, pitch: 0, pitchVel: 0, roll: 0, rollVel: 0, waterLevel: 0, waterPitch: 0, hasWater: false };
+  return { heave: 0, heaveVel: 0, pitch: 0, pitchVel: 0, roll: 0, rollVel: 0, waterLevel: 0, waterPitch: 0, hasWater: false, wet: 1, landing: 0 };
 }
 
 /** Result of one hydrostatic evaluation, for tests and debugging. */
@@ -211,7 +220,8 @@ export class Hydrostatics {
 
   /**
    * Advance the float motion by dt seconds. Samples the water once, then integrates in small steps.
-   * `waterHeight(x, z)` gives the sea surface height at a world point.
+   * `waterHeight(x, z)` gives the sea surface height at a world point. `extraPitch` is an outside
+   * pitch moment, N·m, bow-up positive (the sails' drive pushes the bow down).
    */
   step(
     state: FloatState,
@@ -221,6 +231,7 @@ export class Hydrostatics {
     heading: number,
     waterHeight: (x: number, z: number) => number,
     dt: number,
+    extraPitch = 0,
   ) {
     const { xs, zs } = this.samplePoints(state, heel, x, z, heading);
     const water = this.water;
@@ -253,6 +264,7 @@ export class Hydrostatics {
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
     const h = dt / steps;
     const weight = this.mass * G;
+    state.landing = 0;
     for (let n = 0; n < steps; n++) {
       const wet = this.evaluate(state, heel, water);
       // boat.ts already handles the calm-water righting moment of the heel, so only the
@@ -266,14 +278,19 @@ export class Hydrostatics {
       const pitchDrag = this.pitchDamp * Math.min(1, wetness) * (state.pitchVel - waterPitchVel);
       const heaveAcc = (wet.force - weight - heaveDrag) / heaveMass;
       const gravityPitch = Math.cos(state.pitch) * this.cgZ * weight;
-      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag) / pitchInertia;
+      // The sails' push only tips the hull while the water holds it back.
+      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag + extraPitch * Math.min(1, wetness)) / pitchInertia;
       const rollAcc =
         (wet.rollMoment - calm.rollMoment - this.rollStiffness * state.roll - this.rollDamp * state.rollVel) / this.rollInertia;
+      // A hull that was flying and touches the water again has landed: remember how hard.
+      if (state.wet < 0.15 && wetness >= 0.15) state.landing = Math.max(state.landing, waterVel - state.heaveVel);
+      state.wet = Math.min(1, wetness);
       state.heaveVel += heaveAcc * h;
       state.pitchVel += pitchAcc * h;
       state.rollVel += rollAcc * h;
       state.heave = Math.min(9, Math.max(-9, state.heave + state.heaveVel * h));
-      state.pitch = Math.min(0.6, Math.max(-0.6, state.pitch + state.pitchVel * h));
+      state.pitch = Math.min(MAX_PITCH, Math.max(-MAX_PITCH, state.pitch + state.pitchVel * h));
+      if (Math.abs(state.pitch) >= MAX_PITCH) state.pitchVel = 0;
       state.roll = Math.min(0.5, Math.max(-0.5, state.roll + state.rollVel * h));
     }
   }

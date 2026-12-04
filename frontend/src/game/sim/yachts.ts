@@ -142,6 +142,8 @@ export const SPORT_20: YachtSpec = {
   blurb: "Light, quick sportboat. Big gennaker, flies downwind, heels easily.",
   price: 0,
   stats: { speed: 6, upwind: 5, stability: 5, handling: 8 },
+  // A light flat-bottomed sportboat starts to plane in a breeze instead of hitting hull speed.
+  waveDragCap: 0.12,
   hullColor: 0x2b2f36,
   stripeColor: 0xe0e0e0,
   hullDepth: 0.3,
