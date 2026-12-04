@@ -12,7 +12,7 @@ import { BOT_CREWS, makeLabel } from "./fleet";
 import { toLook } from "./shop/colors";
 import type { FoamField } from "./render/foam";
 import { YachtModel } from "./render/yachtModel";
-import { apparentWind, createBoatState, type SailResult } from "./sim/boat";
+import { apparentWind, createBoatState, sailRollDamping, type SailResult } from "./sim/boat";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { DEG, wrapPi } from "./sim/math";
 import type { WindField } from "./sim/wind";
@@ -157,23 +157,26 @@ export class RemoteFleet {
   }
 
   /** Move and animate every remote boat. */
-  updateVisuals(time: number, dt: number, wind: WindField, waterHeight: (x: number, z: number) => number, foam: FoamField, now = performance.now() / 1000) {
+  updateVisuals(time: number, dt: number, wind: WindField, waterHeight: (x: number, z: number, depth?: number) => number, foam: FoamField, now = performance.now() / 1000) {
     for (const b of this.boats.values()) {
       const s = sampleSnapshots(b.snaps, now - DELAY);
       b.shown = s;
       b.model.group.visible = s !== null;
       b.label.visible = s !== null;
       if (!s) continue;
-      if (dt > 0) b.hydro.step(b.float, s.heel, s.x, s.z, s.h, waterHeight, dt);
-      const g = b.model.group;
-      g.position.set(s.x, b.float.heave, s.z);
-      g.rotation.set(b.float.pitch, -s.h, -(s.heel + b.float.roll), "YXZ");
-      g.updateMatrixWorld(true);
       // The sails' look comes from the angles they sent; the wind is the same for everyone.
       const w = wind.sample(s.x, s.z, time);
       const boat = createBoatState(s.x, s.z, s.h);
       boat.u = s.u;
       const aw = apparentWind(boat, w.fromDir, w.speed);
+      if (dt > 0) {
+        const rigDamping = sailRollDamping(b.spec, { mainHoist: s.hoist[0], jibHoist: s.hoist[1], gennakerHoist: s.hoist[2] }, aw.speed);
+        b.hydro.step(b.float, s.heel, s.x, s.z, s.h, waterHeight, dt, 0, rigDamping);
+      }
+      const g = b.model.group;
+      g.position.set(s.x, b.float.heave, s.z);
+      g.rotation.set(b.float.pitch, -s.h, -(s.heel + b.float.roll), "YXZ");
+      g.updateMatrixWorld(true);
       const sail = (i: number): SailResult => ({
         angle: s.sails[i],
         aoa: s.flog[i] > 0.5 ? 0 : 12 * DEG,

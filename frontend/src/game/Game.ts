@@ -23,12 +23,12 @@ import { YachtModel } from "./render/yachtModel";
 import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullOffsets, hullShape, type HullShape } from "./sim/hull";
-import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
+import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, sailRollDamping, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { isPitchpole, RightingCrew } from "./sim/capsize";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
 import { slamSpeedFactor, waterGrip, waveLoads } from "./sim/seaway";
-import { seaStateForWind, stormFactor, WaveSet } from "./sim/waves";
+import { stormFactor, WaveSet } from "./sim/waves";
 import { WindField, type WindMode } from "./sim/wind";
 import { FIRST_25, yachtById, type YachtSpec } from "./sim/yachts";
 
@@ -153,6 +153,8 @@ export class Game {
   /** The player's chosen paint (see shop/colors.ts). */
   private paint: BoatColors = noColors();
   private crew = new RightingCrew();
+  /** Real seconds since the last frame (not capped like the game step). */
+  private realDt = 0;
   /** Smoothed wave turning moment (N·m) and the surfing glow (0..1) for the water near the bow. */
   private waveYaw = 0;
   private surf = 0;
@@ -212,7 +214,6 @@ export class Game {
   private hullShape: HullShape;
   private float = createFloatState();
   private lastBowImmersion = 0;
-  private targetSeaState: number;
   private container: HTMLElement;
   private resizeObserver: ResizeObserver;
   private onTelemetry: (t: Telemetry) => void;
@@ -239,9 +240,7 @@ export class Game {
     this.env = new Environment(this.renderer, this.scene);
     this.env.setSun(this.renderer, this.scene, 24, 200);
 
-    const seaState = seaStateForWind(this.wind.baseSpeed);
-    this.targetSeaState = seaState;
-    this.waves = new WaveSet(this.wind.baseDir, seaState);
+    this.waves = new WaveSet(this.wind.baseDir, this.wind.baseSpeed);
     this.foam = new FoamField();
     this.ocean = new Ocean(this.waves, this.env.cubeTarget.texture, this.foam.texture, this.renderer.capabilities.getMaxAnisotropy());
     this.ocean.material.uniforms.uSunDir.value.copy(this.env.sunDir);
@@ -364,7 +363,6 @@ export class Game {
   changeWind(deltaDeg: number, deltaKn: number) {
     this.wind.baseDir = wrapPi(this.wind.baseDir + deltaDeg * DEG);
     this.wind.baseSpeed = clamp(this.wind.baseSpeed + deltaKn * KNOT, 2 * KNOT, MAX_WIND_KN * KNOT);
-    this.targetSeaState = seaStateForWind(this.wind.baseSpeed);
     this.syncWindUniforms();
   }
 
@@ -515,7 +513,6 @@ export class Game {
     if (mode) this.wind.mode = mode;
     this.wind.baseDir = wrapPi(dirDeg * DEG);
     this.wind.baseSpeed = clamp(kn, 2, MAX_WIND_KN) * KNOT;
-    this.targetSeaState = seaStateForWind(this.wind.baseSpeed);
     this.syncWindUniforms();
   }
 
@@ -679,7 +676,9 @@ export class Game {
     this.ocean.material.uniforms.uWindDir.value.set(Math.sin(travel), -Math.cos(travel));
   }
 
-  private waterHeight = (x: number, z: number) => this.waves.heightAt(x, z, this.time);
+  /** Sea height at a point; with `depth` > 0 the height a hull feels that deep (short chop fades out). */
+  private waterHeight = (x: number, z: number, depth = 0) =>
+    depth > 0 ? this.waves.pressureHeightAt(x, z, this.time, depth) : this.waves.heightAt(x, z, this.time);
 
   private handleKeys(dt: number) {
     const inp = this.input;
@@ -770,7 +769,10 @@ export class Game {
 
   private frame() {
     const now = performance.now();
-    const dt = Math.min((now - this.lastFrame) / 1000, 0.1);
+    // Game time steps are capped at 0.1 s, so on a very slow computer the game runs in slow motion.
+    // Things the player does by holding a key for some seconds (righting) use real time instead.
+    this.realDt = Math.min((now - this.lastFrame) / 1000, 1);
+    const dt = Math.min(this.realDt, 0.1);
     this.lastFrame = now;
     this.fpsFrames++;
     this.fpsTime += dt;
@@ -801,9 +803,9 @@ export class Game {
     else this.time += dt;
     const b = this.boat;
 
-    // Sea state follows the wind slowly.
-    if (Math.abs(this.waves.seaState - this.targetSeaState) > 0.01) {
-      this.waves.setSeaState(approach(this.waves.seaState, this.targetSeaState, dt * 0.07));
+    // The sea follows the wind slowly: waves need time to build up or die down.
+    if (Math.abs(this.waves.windSpeed - this.wind.baseSpeed) > 0.01) {
+      this.waves.setWind(approach(this.waves.windSpeed, this.wind.baseSpeed, dt * 0.4));
       this.ocean.setWaves(this.waves);
     }
 
@@ -816,7 +818,9 @@ export class Game {
     const fl = this.float;
     const drive = this.forces && !b.capsized ? this.forces.forward : 0;
     const bowDown = -drive * (this.spec.main.ceHeight * 0.9 + 0.4);
-    this.hydro.step(fl, b.heel, b.x, b.z, b.heading, this.waterHeight, dt, bowDown);
+    // The sails damp the roll (they swing through the air like a paddle when the hull rolls).
+    const rigDamping = b.capsized ? 0 : sailRollDamping(this.spec, this.controls, this.forces?.apparent.speed ?? 0);
+    this.hydro.step(fl, b.heel, b.x, b.z, b.heading, this.waterHeight, dt, bowDown, rigDamping);
     const grip = waterGrip(fl.wet);
     // Landing after a jump: the water brakes the hull hard.
     if (fl.landing > 0) {
@@ -855,7 +859,7 @@ export class Game {
       this.say("Capsized! Hold U for a few seconds to right the boat.");
     }
     // The crew rights the boat while U is held.
-    if (this.crew.update(b, this.input.isDown("KeyU"), dt)) {
+    if (this.crew.update(b, this.input.isDown("KeyU"), this.realDt)) {
       fl.pitch = 0;
       fl.pitchVel = 0;
       fl.roll = 0;
@@ -1068,7 +1072,7 @@ export class Game {
     // Storm: the wind rips spray (spindrift) off the tops of the breaking crests around the boat.
     const storm = stormFactor(this.waves.seaState);
     if (storm > 0.01) {
-      const crestLevel = 0.35 * this.waves.seaState;
+      const crestLevel = 0.3 * this.waves.hs;
       const wx = -Math.sin(this.windNow.fromDir) * this.windNow.speed;
       const wz = Math.cos(this.windNow.fromDir) * this.windNow.speed;
       let tries = storm * 140 * dt;

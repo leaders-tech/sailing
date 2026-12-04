@@ -81,6 +81,19 @@ describe("righting the boat", () => {
     expect(crew.progress).toBeLessThan(0.5);
   });
 
+  it("counts real seconds, so a slow computer with long frames rights just as fast", () => {
+    // The game passes real frame time here (not the capped game step): 1 fps still takes 3 s.
+    const s = createBoatState(0, 0, 0);
+    s.capsized = true;
+    const crew = new RightingCrew();
+    let frames = 0;
+    while (s.capsized && frames < 10) {
+      crew.update(s, true, 1);
+      frames++;
+    }
+    expect(frames).toBe(RIGHTING_SECONDS);
+  });
+
   it("does nothing to an upright boat", () => {
     const s = createBoatState(0, 0, 0);
     s.u = 3;

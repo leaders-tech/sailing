@@ -87,7 +87,8 @@ test("game starts and the boat sails", async ({ page }) => {
   });
   await expect(page.getByTestId("capsized")).toBeVisible();
   await page.keyboard.down("KeyU");
-  // Software WebGL can draw only a few frames a second here, so the 3 game seconds take longer.
+  // Righting counts real seconds (not game time), so it takes about 3 s even when software WebGL
+  // draws very few frames a second; the long timeout only covers a very busy machine.
   await expect(page.getByTestId("capsized")).toBeHidden({ timeout: 90_000 });
   await page.keyboard.up("KeyU");
 

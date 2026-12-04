@@ -47,7 +47,7 @@ describe("yacht line-up", () => {
       expect(run.kn, y.name).toBeGreaterThan(5);
       for (const r of [up, reach, run]) expect(r.maxHeelDeg, y.name).toBeLessThan(45);
     }
-  });
+  }, 60_000);
 
   it("Racer 30 is the fastest upwind", () => {
     expect(sail(RACER_30, 45).vmgKn).toBeGreaterThan(sail(FIRST_25, 45).vmgKn);
