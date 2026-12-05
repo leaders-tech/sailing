@@ -477,7 +477,7 @@ export const WAVE_RIDER: YachtSpec = {
   stats: { speed: 10, upwind: 8, stability: 10, handling: 10 },
   board: {
     airTurnRate: 2.4,
-    airAccel: 3.5,
+    airAccel: 6,
     maxAirGain: 4,
     hikingArm: 3.2,
     maxSailForce: 1400,

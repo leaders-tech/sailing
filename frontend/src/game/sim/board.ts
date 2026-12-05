@@ -12,8 +12,10 @@ import type { BoatControls, BoatState } from "./boat";
 import { clamp, DEG } from "./math";
 import type { YachtSpec } from "./yachts";
 
-/** Steering travel that counts as "full rudder" for the board in the air, rad. */
+/** Steering travel that counts as full steering on the water, rad. */
 const FULL_RUDDER = 0.5;
+/** In the air a short tap is enough: flights are short, so full twist comes at a small tiller angle. */
+const FULL_RUDDER_AIR = 0.2;
 
 /**
  * Air control for one physics step. `wet` = how much the water still grips the hull (0 in the air,
@@ -23,7 +25,7 @@ export function boardAirStep(spec: YachtSpec, s: BoatState, c: BoatControls, wet
   const rules = spec.board;
   if (!rules || s.capsized) return;
   const air = clamp((0.5 - wet) / 0.4, 0, 1);
-  const steer = clamp(c.rudder / FULL_RUDDER, -1, 1);
+  const steer = clamp(c.rudder / (air > 0 ? FULL_RUDDER_AIR : FULL_RUDDER), -1, 1);
   // The rider steers by tilting the rig and pressing the rail, so the board turns even when it is
   // slow (it can tack without much speed); in the air the rider twists it with the feet.
   const want = steer * rules.airTurnRate * (air > 0 ? 1 : 0.5);
