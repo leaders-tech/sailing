@@ -7,15 +7,36 @@ Heel from boat.ts is an input, so a heeled hull immerses its lee side and rises 
 Added mass and water damping only act on the wet part of the hull, so a hull that leaves a crest
 falls with full gravity, and damping uses the speed relative to the moving water surface.
 How wet the hull is (`wet`) and how hard it lands after a jump (`landing`) feed boat.ts and seaway.ts,
-and an extra bow-down moment from the sails lets a pressed catamaran bury its bows and pitchpole.
+and an outside pitch moment from the sails (boat.ts sailPitchMoment) lets a pressed catamaran bury its
+bows and pitchpole. A moving hull also gets dynamic lift (runningTrim): water hitting the bottom
+pushes the bow up, so a fast boat runs level or slightly bow-up instead of digging in.
 Edit this file to change how the boat floats. Copy its test file when adding another hull model.
 */
 
 import { hullBottomAt, hullOffsets, hullPressureDepth, hullShape, pitchGyradius, rollGyradius } from "./hull";
+import { clamp, DEG, smoothstep } from "./math";
 import type { YachtSpec } from "./yachts";
 
 const RHO = 1025;
 const G = 9.81;
+/**
+ * Dynamic pitch stiffness of a moving hull, as a share of 1/2 rho V² x waterplane area x length,
+ * per radian. Tuned so a planing hull holds a few degrees bow-up against its sails' drive.
+ */
+const DYNAMIC_LIFT = 0.25;
+
+/**
+ * Running trim a moving hull settles to on flat water with no sails, rad bow-up, at Froude number
+ * `froude`. A displacement hull near hull speed sits in the trough of its own bow and stern waves and
+ * squats at the stern (about 2°). A planing hull climbs onto its bow wave and runs 4-5° bow-up
+ * (the "hump"), flattening a little once fully planing. Slim catamaran hulls trim only a little.
+ */
+export function runningTrim(spec: YachtSpec, froude: number): number {
+  const f = Math.abs(froude);
+  if (spec.hulls !== 2 && !spec.waveDragCap) return 2.2 * DEG * smoothstep(0.2, 0.45, f);
+  const max = spec.hulls === 2 ? 2 : 5;
+  return max * DEG * smoothstep(0.25, 0.6, f) * (1 - 0.3 * smoothstep(1.1, 2, f));
+}
 
 export interface HullColumn {
   /** Column centre in the boat frame (x = starboard, z = aft), m. */
@@ -94,11 +115,13 @@ export class Hydrostatics {
   private restVolume: number;
   private addedHeaveMass: number;
   private pitchInertia: number;
+  private pitchStiffness: number;
+  private waterplaneArea: number;
+  private spec: YachtSpec;
   private addedPitchInertia: number;
   private pitchLever: number;
   private rollInertia: number;
   private heaveDamp: number;
-  private pitchDamp: number;
   private rollDamp: number;
   private rollStiffness: number;
   /** Depth at which the hull feels the waves (short chop fades with depth), m. */
@@ -113,6 +136,7 @@ export class Hydrostatics {
   constructor(spec: YachtSpec, columns = buildHullColumns(spec)) {
     this.columns = columns;
     this.mass = spec.mass;
+    this.spec = spec;
     this.pressureDepth = hullPressureDepth(spec);
     const n = columns.length;
     this.sampleX = new Float64Array(n);
@@ -142,6 +166,8 @@ export class Hydrostatics {
     for (const c of columns) if (c.bottom < 0 && c.top > 0) wpRoll += c.area * c.x * c.x;
     const kHeave = this.rho * G * wpArea;
     const kPitch = this.rho * G * wpPitch;
+    this.pitchStiffness = kPitch;
+    this.waterplaneArea = wpArea;
     // Real inertia: mass x radius of gyration squared, with the tall rig included, so a big yacht
     // pitches and rolls slowly. Added mass: water that moves with the hull. It only exists while
     // the hull is wet, so a hull thrown clear of a crest is just its own mass and falls with full gravity.
@@ -157,7 +183,6 @@ export class Hydrostatics {
     // Damping (fractions of critical): a hull makes waves as it heaves and pitches, which takes a
     // lot of energy out. Roll damping on its own is small; the sails add much more (see step).
     this.heaveDamp = 2 * 0.4 * Math.sqrt(kHeave * (spec.mass + this.addedHeaveMass));
-    this.pitchDamp = 2 * 0.4 * Math.sqrt(kPitch * (this.pitchInertia + this.addedPitchInertia));
     this.rollDamp = 2 * 0.15 * Math.sqrt(this.rollStiffness * this.rollInertia);
     let lever = 0;
     for (const c of columns) lever += c.area * (c.z - this.cgZ) ** 2;
@@ -236,7 +261,8 @@ export class Hydrostatics {
    * `waterHeight(x, z, depth)` gives the sea surface height at a world point, as felt at `depth`
    * below the surface (WaveSet.pressureHeightAt); a plain (x, z) function works too. `extraPitch` is an outside
    * pitch moment, N·m, bow-up positive (the sails' drive pushes the bow down). `rigRollDamping` is
-   * extra roll damping from the sails, N·m·s/rad (boat.ts sailRollDamping).
+   * extra roll damping from the sails, N·m·s/rad (boat.ts sailRollDamping). `speed` is the boat's
+   * forward speed through the water, m/s: it gives the hull dynamic lift toward its running trim.
    */
   step(
     state: FloatState,
@@ -248,6 +274,7 @@ export class Hydrostatics {
     dt: number,
     extraPitch = 0,
     rigRollDamping = 0,
+    speed = 0,
   ) {
     const { xs, zs } = this.samplePoints(state, heel, x, z, heading);
     const water = this.water;
@@ -276,6 +303,14 @@ export class Hydrostatics {
     state.waterPitch = waterPitch;
     state.hasWater = true;
 
+    // Dynamic lift: water hitting the moving bottom holds the hull near its running trim, like a
+    // wing. Its stiffness grows with speed squared, so it balances the sails' drive, which also grows.
+    const u = Math.max(0, speed);
+    const trim = runningTrim(this.spec, u / Math.sqrt(G * this.spec.lwl));
+    const kDyn = DYNAMIC_LIFT * 0.5 * RHO * u * u * this.waterplaneArea * this.spec.loa;
+    // Hull waves and the planing bottom also damp the pitching more at speed.
+    const pitchDamp = 2 * 0.4 * Math.sqrt((this.pitchStiffness + kDyn) * (this.pitchInertia + this.addedPitchInertia));
+
     const flat = this.flat.fill(mean);
     const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
     const h = dt / steps;
@@ -291,11 +326,15 @@ export class Hydrostatics {
       const heaveMass = this.mass + this.addedHeaveMass * Math.min(1, wetness);
       const pitchInertia = this.pitchInertia + this.addedPitchInertia * Math.min(1, wetness);
       const heaveDrag = this.heaveDamp * Math.min(1, wetness) * (state.heaveVel - waterVel);
-      const pitchDrag = this.pitchDamp * Math.min(1, wetness) * (state.pitchVel - waterPitchVel);
+      const pitchDrag = pitchDamp * Math.min(1, wetness) * (state.pitchVel - waterPitchVel);
+      // Pitch relative to the water. Once the bow is buried deep (the deck goes under) the bottom
+      // no longer lifts it, so a boat that stuffs its bow into a wave can still pitchpole.
+      const rel = state.pitch - waterPitch;
+      const bowLift = kDyn * clamp(trim - rel, -10 * DEG, 10 * DEG) * (1 - smoothstep(15 * DEG, 30 * DEG, -rel));
       const heaveAcc = (wet.force - weight - heaveDrag) / heaveMass;
       const gravityPitch = Math.cos(state.pitch) * this.cgZ * weight;
       // The sails' push only tips the hull while the water holds it back.
-      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag + extraPitch * Math.min(1, wetness)) / pitchInertia;
+      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag + (extraPitch + bowLift) * Math.min(1, wetness)) / pitchInertia;
       const rollAcc =
         ((wet.rollMoment - calm.rollMoment) * this.waveRollGain - this.rollStiffness * state.roll - (this.rollDamp + rigRollDamping) * state.rollVel) / this.rollInertia;
       // A hull that was flying and touches the water again has landed: remember how hard.

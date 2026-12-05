@@ -12,7 +12,7 @@ import { BOT_CREWS, makeLabel } from "./fleet";
 import { toLook } from "./shop/colors";
 import type { FoamField } from "./render/foam";
 import { YachtModel } from "./render/yachtModel";
-import { apparentWind, createBoatState, sailRollDamping, type SailResult } from "./sim/boat";
+import { apparentWind, computeSailForces, createBoatState, idealSheet, sailPitchMoment, sailRollDamping, type SailResult } from "./sim/boat";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { DEG, wrapPi } from "./sim/math";
 import type { WindField } from "./sim/wind";
@@ -170,8 +170,21 @@ export class RemoteFleet {
       boat.u = s.u;
       const aw = apparentWind(boat, w.fromDir, w.speed);
       if (dt > 0) {
-        const rigDamping = sailRollDamping(b.spec, { mainHoist: s.hoist[0], jibHoist: s.hoist[1], gennakerHoist: s.hoist[2] }, aw.speed);
-        b.hydro.step(b.float, s.heel, s.x, s.z, s.h, waterHeight, dt, 0, rigDamping);
+        const sails = { mainHoist: s.hoist[0], jibHoist: s.hoist[1], gennakerHoist: s.hoist[2] };
+        const rigDamping = sailRollDamping(b.spec, sails, aw.speed);
+        // Their sheets are not sent: assume well-trimmed sails to work out how the rig tips the hull.
+        boat.heel = s.heel;
+        const trimmed = {
+          ...sails,
+          rudder: 0,
+          throttle: 0,
+          motorOn: false,
+          mainSheet: idealSheet(aw.awF, aw.awR, b.spec.main),
+          jibSheet: idealSheet(aw.awF, aw.awR, b.spec.jib),
+          gennakerSheet: idealSheet(aw.awF, aw.awR, b.spec.gennaker),
+        };
+        const sailPitch = sailPitchMoment(b.spec, computeSailForces(b.spec, boat, trimmed, w.fromDir, w.speed), sails, s.heel);
+        b.hydro.step(b.float, s.heel, s.x, s.z, s.h, waterHeight, dt, sailPitch, rigDamping, s.u);
       }
       const g = b.model.group;
       g.position.set(s.x, b.float.heave, s.z);

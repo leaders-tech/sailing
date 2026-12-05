@@ -23,7 +23,7 @@ import { YachtModel } from "./render/yachtModel";
 import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullOffsets, hullShape, type HullShape } from "./sim/hull";
-import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, sailRollDamping, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
+import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, sailPitchMoment, sailRollDamping, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { isPitchpole, RightingCrew } from "./sim/capsize";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
@@ -814,13 +814,13 @@ export class Game {
     this.moveSails(dt);
 
     // Float the hull on the waves first: how wet it is decides how much the water grips it.
-    // The sails' drive pushes the bow down (a pressed catamaran can bury its bows and pitchpole).
+    // The sails' drive pushes the bow down (a pressed catamaran can bury its bows and pitchpole);
+    // head sails lift it a little, and the moving hull's dynamic lift holds it near its running trim.
     const fl = this.float;
-    const drive = this.forces && !b.capsized ? this.forces.forward : 0;
-    const bowDown = -drive * (this.spec.main.ceHeight * 0.9 + 0.4);
+    const sailPitch = this.forces && !b.capsized ? sailPitchMoment(this.spec, this.forces, this.controls, b.heel) : 0;
     // The sails damp the roll (they swing through the air like a paddle when the hull rolls).
     const rigDamping = b.capsized ? 0 : sailRollDamping(this.spec, this.controls, this.forces?.apparent.speed ?? 0);
-    this.hydro.step(fl, b.heel, b.x, b.z, b.heading, this.waterHeight, dt, bowDown, rigDamping);
+    this.hydro.step(fl, b.heel, b.x, b.z, b.heading, this.waterHeight, dt, sailPitch, rigDamping, b.capsized ? 0 : b.u);
     const grip = waterGrip(fl.wet);
     // Landing after a jump: the water brakes the hull hard.
     if (fl.landing > 0) {

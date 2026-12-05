@@ -19,6 +19,13 @@ const PROP_DISC_AREA = 0.085;
 const WASH_ON_RUDDER = 0.28;
 /** Lift slope of a soft sail, per radian of angle of attack (used for the sails' roll damping). */
 const SAIL_LIFT_SLOPE = 2.5;
+/**
+ * How far each head sail's force tilts upward, rad. A jib's luff runs up the raked forestay, and a
+ * gennaker's luff runs from the bowsprit end (low, far forward) up to the masthead, so the sail
+ * faces up a little and part of its pull lifts the bow, like a kite. The main's luff is vertical.
+ */
+const JIB_LIFT_TILT = 6 * DEG;
+const GENNAKER_LIFT_TILT = 16 * DEG;
 
 export interface BoatControls {
   /** Rudder angle in radians, positive turns the boat to starboard (clockwise). */
@@ -193,6 +200,34 @@ export function computeSailForces(spec: YachtSpec, state: BoatState, controls: B
     main.sideForce * (mainCe + 0.7) + jib.sideForce * (spec.jib.ceHeight + 0.7) + gennaker.sideForce * (spec.gennaker.ceHeight + 0.7);
   const yawMoment = main.sideForce * spec.main.ceX + jib.sideForce * spec.jib.ceX + gennaker.sideForce * spec.gennaker.ceX;
   return { forward, side, heelMoment, yawMoment, main, jib, gennaker, apparent: { speed: aw.speed, angle: aw.angle } };
+}
+
+/**
+ * Pitch moment from the sails, N·m, bow-up positive (feeds buoyancy.ts). Each sail is taken at its
+ * own centre of effort:
+ * - its drive pulls high up while the hull's drag holds the boat back low down, which tips the bow
+ *   down (less when heeled, because the rig then leans and its centre of effort is lower);
+ * - head sails pull a little upward (JIB_LIFT_TILT, GENNAKER_LIFT_TILT) far forward: lifts the bow;
+ * - a heeled sail's force stands square to the leaning mast, so it also presses down a bit
+ *   (sin heel of the side force) at its centre of effort.
+ */
+export function sailPitchMoment(spec: YachtSpec, f: SailForces, c: Pick<BoatControls, "mainHoist">, heel: number): number {
+  const cosHeel = Math.cos(heel);
+  const sinHeel = Math.sin(heel);
+  // The hull's drag acts on the wetted hull, a little below the waterline.
+  const dragDepth = 0.6 * (spec.hullDepth ?? 0.42);
+  const one = (r: SailResult, ceHeight: number, ceX: number, tilt: number) => {
+    const drive = -r.driveForce * (ceHeight * cosHeel + dragDepth);
+    const lift = Math.hypot(r.driveForce, r.sideForce) * Math.sin(tilt) * ceX;
+    const press = -r.sideForce * sinHeel * ceX;
+    return drive + lift + press;
+  };
+  const mainCe = spec.main.ceHeight * (0.55 + 0.45 * clamp(c.mainHoist ?? 1, 0, 1));
+  return (
+    one(f.main, mainCe, spec.main.ceX, 0) +
+    one(f.jib, spec.jib.ceHeight, spec.jib.ceX, JIB_LIFT_TILT) +
+    one(f.gennaker, spec.gennaker.ceHeight, spec.gennaker.ceX, GENNAKER_LIFT_TILT)
+  );
 }
 
 /**

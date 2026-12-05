@@ -10,7 +10,7 @@ import * as THREE from "three";
 import type { FoamField } from "./render/foam";
 import { YachtModel } from "./render/yachtModel";
 import type { RemoteState } from "./remoteFleet";
-import { sailRollDamping } from "./sim/boat";
+import { sailPitchMoment, sailRollDamping } from "./sim/boat";
 import { BOT_SKILLS, BotSkipper, type BotEntry } from "./sim/bot";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { Course } from "./sim/course";
@@ -218,7 +218,8 @@ export class Fleet {
       const b = s.boat;
       if (dt > 0) {
         const rigDamping = sailRollDamping(bot.spec, s.controls, s.forces?.apparent.speed ?? 0);
-        bot.hydro.step(bot.float, b.heel, b.x, b.z, b.heading, waterHeight, dt, 0, rigDamping);
+        const sailPitch = s.forces && !b.capsized ? sailPitchMoment(bot.spec, s.forces, s.controls, b.heel) : 0;
+        bot.hydro.step(bot.float, b.heel, b.x, b.z, b.heading, waterHeight, dt, sailPitch, rigDamping, b.capsized ? 0 : b.u);
       }
       const g = bot.model.group;
       g.position.set(b.x, bot.float.heave, b.z);

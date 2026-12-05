@@ -6,8 +6,9 @@ small ones. Edit this file when the game loop's physics coupling (Game.simulate)
 Copy it to measure another motion (yaw, speed) in a seaway.
 */
 
-import { apparentWind, createBoatState, depowerEase, idealSheet, sailRollDamping, stepBoat, type BoatControls } from "./boat";
+import { apparentWind, createBoatState, depowerEase, idealSheet, sailPitchMoment, sailRollDamping, stepBoat, type BoatControls, type SailForces } from "./boat";
 import { createFloatState, Hydrostatics } from "./buoyancy";
+import { isPitchpole } from "./capsize";
 import { DEG, KNOT } from "./math";
 import { waterGrip, waveLoads } from "./seaway";
 import { WaveSet } from "./waves";
@@ -29,45 +30,67 @@ export interface SeaTrialResult {
   pitchRateStd: number;
   /** Standard deviation of heave, m. */
   heaveStd: number;
+  /** Mean pitch (bow-up +), degrees, and mean boat speed, knots, after the first 20 s. */
+  pitchMean: number;
+  speedKn: number;
   capsized: boolean;
+  /** True when the boat went over end over end (bow dug in), not sideways. */
+  pitchpoled: boolean;
+}
+
+export interface SeaTrialOptions {
+  /** Fly the gennaker (and furl the jib). Default false. */
+  gennaker?: boolean;
+  /** Flat water instead of the wind's sea. Default false. */
+  calm?: boolean;
 }
 
 /** Sail `spec` for `seconds` at true wind angle `twaDeg` in `windKn` (wind from north, steady). */
-export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, seconds = 90, seed = 7): SeaTrialResult {
+export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, seconds = 90, seed = 7, opts: SeaTrialOptions = {}): SeaTrialResult {
   const wind = windKn * KNOT;
   const waves = new WaveSet(0, wind, seed);
-  const water = (t: number) => (x: number, z: number, depth = 0) => waves.pressureHeightAt(x, z, t, depth);
+  const water = (t: number) => (x: number, z: number, depth = 0) => (opts.calm ? 0 : waves.pressureHeightAt(x, z, t, depth));
   const hydro = new Hydrostatics(spec);
   const fl = createFloatState();
   const s = createBoatState(0, 0, twaDeg * DEG);
   s.u = 2;
   const c: BoatControls = { rudder: 0, mainSheet: 0.4, jibSheet: 0.4, throttle: 0, motorOn: false };
+  if (opts.gennaker) {
+    c.gennakerHoist = 1;
+    c.jibHoist = 0;
+  }
   const frame = 1 / 30;
   const physics = 1 / 120;
   const rolls: number[] = [];
   const pitches: number[] = [];
   const heaves: number[] = [];
+  const speeds: number[] = [];
   const heels: number[] = [];
   const waveRolls: number[] = [];
   const rollRates: number[] = [];
   const pitchRates: number[] = [];
-  let forward = 0;
-  let awSpeed = wind;
+  let forces: SailForces | null = null;
+  let pitchpoled = false;
   for (let t = 0; t < seconds; t += frame) {
     const wh = water(t);
-    const bowDown = -forward * (spec.main.ceHeight * 0.9 + 0.4);
-    hydro.step(fl, s.heel, s.x, s.z, s.heading, wh, frame, bowDown, sailRollDamping(spec, c, awSpeed));
+    const sailPitch = forces ? sailPitchMoment(spec, forces, c, s.heel) : 0;
+    hydro.step(fl, s.heel, s.x, s.z, s.heading, wh, frame, sailPitch, sailRollDamping(spec, c, forces?.apparent.speed ?? wind), s.u);
+    // Like the game: a buried bow flips the boat end over end.
+    if (!s.capsized && isPitchpole(fl.pitch)) {
+      s.capsized = true;
+      pitchpoled = true;
+    }
     const grip = waterGrip(fl.wet);
     const loads = waveLoads(spec, s.x, s.z, s.heading, Math.PI, wh);
     for (let k = 0; k < frame / physics - 1e-6; k++) {
       const aw = apparentWind(s, 0, wind);
       c.mainSheet = Math.min(1, idealSheet(aw.awF, aw.awR, spec.main) + depowerEase(spec, s.heel));
       c.jibSheet = idealSheet(aw.awF, aw.awR, spec.jib);
+      c.gennakerSheet = idealSheet(aw.awF, aw.awR, spec.gennaker);
       const err = s.heading - twaDeg * DEG;
       c.rudder = Math.max(-0.5, Math.min(0.5, -err * 2 - s.yawRate * 1.5));
       const f = stepBoat(spec, s, c, 0, wind, physics, { waveForce: loads.surge, waveSway: loads.sway, waveYaw: loads.yaw, wet: grip });
-      forward = s.capsized ? 0 : f.forward;
-      awSpeed = s.capsized ? 0 : f.apparent.speed;
+      forces = s.capsized ? null : f;
     }
     if (t > 20) {
       rolls.push((s.heel + fl.roll) / DEG);
@@ -76,7 +99,8 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
       waveRolls.push(fl.roll / DEG);
       rollRates.push((s.heelRate + fl.rollVel) / DEG);
       pitchRates.push(fl.pitchVel / DEG);
-      heaves.push(fl.heave - waves.heightAt(s.x, s.z, t));
+      heaves.push(fl.heave - (opts.calm ? 0 : waves.heightAt(s.x, s.z, t)));
+      speeds.push(Math.hypot(s.u, s.v) / KNOT);
     }
   }
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
@@ -95,6 +119,9 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
     rollRateStd: std(rollRates),
     pitchRateStd: std(pitchRates),
     heaveStd: std(heaves),
+    pitchMean: mean(pitches),
+    speedKn: mean(speeds),
     capsized: Boolean(s.capsized),
+    pitchpoled,
   };
 }
