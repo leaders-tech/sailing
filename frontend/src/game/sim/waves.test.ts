@@ -7,7 +7,7 @@ Copy a test pattern here when you add another sea feature (swell, currents).
 */
 
 import { describe, expect, it } from "vitest";
-import { MAX_SEA_STATE, seaStateForWind, stormFactor, WAVE_COUNT, WaveSet, windSeaHeight, windSeaPeriod } from "./waves";
+import { effectiveFetch, MAX_SEA_STATE, seaStateForWind, stormFactor, WAVE_COUNT, WaveSet, windSeaHeight, windSeaPeriod } from "./waves";
 
 const KN = 0.514444;
 
@@ -48,13 +48,16 @@ describe("wave set", () => {
     expect(hs(20)).toBeLessThan(2.8);
     expect(hs(40)).toBeGreaterThan(3.5);
     expect(hs(40)).toBeLessThan(6);
-    expect(hs(60)).toBeGreaterThan(5.5);
-    expect(hs(60)).toBeLessThan(9);
-    // Peak period: about 4 s in a light breeze, 10-12 s in a storm.
+    // A storm is a big weather system with a long effective fetch: open-ocean storm seas.
+    expect(hs(50)).toBeGreaterThan(7);
+    expect(hs(50)).toBeLessThan(10);
+    expect(hs(60)).toBeGreaterThan(10);
+    expect(hs(60)).toBeLessThan(14);
+    // Peak period: about 4 s in a light breeze, 15-17 s in a 60-knot storm.
     expect(windSeaPeriod(10 * KN)).toBeGreaterThan(3);
     expect(windSeaPeriod(10 * KN)).toBeLessThan(5);
-    expect(windSeaPeriod(60 * KN)).toBeGreaterThan(9);
-    expect(windSeaPeriod(60 * KN)).toBeLessThan(13);
+    expect(windSeaPeriod(60 * KN)).toBeGreaterThan(14);
+    expect(windSeaPeriod(60 * KN)).toBeLessThan(18);
     // Wind seas are never steeper than about 1/15 (height / peak wavelength).
     for (const kn of [8, 15, 25, 40, 60]) {
       const t = windSeaPeriod(kn * KN);
@@ -154,6 +157,26 @@ describe("wave set", () => {
     let top = 0;
     for (let x = -200; x <= 200; x += 5) for (let z = -200; z <= 200; z += 5) top = Math.max(top, set.heightAt(x, z, 3));
     expect(top).toBeGreaterThan(3);
+  });
+
+  it("keeps the normal sea up to 30 knots and only grows the storm fetch above it", () => {
+    expect(effectiveFetch(10 * KN)).toBe(200_000);
+    expect(effectiveFetch(30 * KN)).toBe(200_000);
+    expect(effectiveFetch(45 * KN)).toBeGreaterThan(200_000);
+    expect(effectiveFetch(60 * KN)).toBeCloseTo(640_000, -4);
+    // Coastal-sea heights below 30 knots (JONSWAP fetch-limited, 200 km).
+    expect(windSeaHeight(30 * KN)).toBeCloseTo(3.42, 1);
+    expect(windSeaHeight(20 * KN)).toBeCloseTo(2.07, 1);
+  });
+
+  it("a 60-knot storm sea is a dozen metres high with crests far above a boat", () => {
+    const set = new WaveSet(0, 60 * KN);
+    expect(set.hs).toBeGreaterThan(10);
+    expect(set.hs).toBeLessThan(14);
+    expect(set.waves.reduce((sum, x) => sum + x.q * x.k * x.amp, 0)).toBeLessThan(1);
+    let top = 0;
+    for (let x = -300; x <= 300; x += 6) for (let z = -300; z <= 300; z += 6) top = Math.max(top, set.heightAt(x, z, 5));
+    expect(top).toBeGreaterThan(6);
   });
 
   it("follows a change of wind", () => {

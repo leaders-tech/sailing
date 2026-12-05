@@ -343,7 +343,7 @@ export class Hydrostatics {
       state.heaveVel += heaveAcc * h;
       state.pitchVel += pitchAcc * h;
       state.rollVel += rollAcc * h;
-      state.heave = Math.min(9, Math.max(-9, state.heave + state.heaveVel * h));
+      state.heave = Math.min(25, Math.max(-25, state.heave + state.heaveVel * h));
       state.pitch = Math.min(MAX_PITCH, Math.max(-MAX_PITCH, state.pitch + state.pitchVel * h));
       if (Math.abs(state.pitch) >= MAX_PITCH) state.pitchVel = 0;
       state.roll = Math.min(0.5, Math.max(-0.5, state.roll + state.rollVel * h));

@@ -1,11 +1,12 @@
 /*
 Ocean wave set (sum of Gerstner waves) shared by the GPU ocean shader and CPU physics.
 Wave heights and lengths follow the wind like a real wind sea (Pierson-Moskowitz spectrum, limited
-by a 200 km fetch), plus a low swell. Edit this file to change sea state or wave shapes. The shader in
+by a 200 km fetch that grows to ~640 km in a 60-knot storm, see effectiveFetch), plus a low swell.
+Edit this file to change sea state or wave shapes. The shader in
 render/ocean.ts must use the same formula, so change both together.
 */
 
-import { DEG } from "./math";
+import { DEG, KNOT } from "./math";
 
 export const WAVE_COUNT = 16;
 const GRAVITY = 9.81;
@@ -17,6 +18,23 @@ const SHORTEST = 2.2;
  * A short fetch stops a strong wind from building the huge waves of the open ocean.
  */
 const FETCH = 200_000;
+/** Above this wind (30 knots, in m/s) a storm is a big moving weather system with a longer fetch. */
+const STORM_WIND = 30 * KNOT;
+/** Wind at which the storm fetch is fully grown (60 knots, in m/s). */
+const FULL_STORM_WIND = 60 * KNOT;
+/** How many times longer the fetch is in a 60-knot storm than in normal weather. */
+const STORM_FETCH_GAIN = 3.2;
+
+/**
+ * Fetch for a wind speed, m. Up to about 30 knots it is the coastal FETCH. A real storm is a weather
+ * system hundreds of kilometres across that moves with its waves, so the sea grows over a much
+ * longer effective fetch: in 60 knots it is about 640 km, which gives the 10-14 m storm seas of the
+ * open ocean instead of a choppy 7 m.
+ */
+export function effectiveFetch(windSpeed: number): number {
+  const t = Math.min(1, Math.max(0, (windSpeed - STORM_WIND) / (FULL_STORM_WIND - STORM_WIND)));
+  return FETCH * (1 + (STORM_FETCH_GAIN - 1) * t * t);
+}
 /** A low, long swell from far away is almost always there, even with no wind. */
 const SWELL_HS = 0.3;
 const SWELL_PERIOD = 10;
@@ -52,7 +70,7 @@ export function windSeaHeight(windSpeed: number): number {
   const u = Math.max(0, windSpeed);
   if (u < 0.01) return 0;
   const grown = 0.0247 * u * u;
-  const fetchLimited = 0.0016 * u * Math.sqrt(FETCH / GRAVITY);
+  const fetchLimited = 0.0016 * u * Math.sqrt(effectiveFetch(u) / GRAVITY);
   return Math.pow(Math.pow(grown, -4) + Math.pow(fetchLimited, -4), -0.25);
 }
 
@@ -60,7 +78,7 @@ export function windSeaHeight(windSpeed: number): number {
 export function windSeaPeriod(windSpeed: number): number {
   const u = Math.max(0.5, windSpeed);
   const grown = 0.785 * u;
-  const fetchLimited = (u / (3.5 * GRAVITY)) * Math.pow((GRAVITY * FETCH) / (u * u), 0.33);
+  const fetchLimited = (u / (3.5 * GRAVITY)) * Math.pow((GRAVITY * effectiveFetch(u)) / (u * u), 0.33);
   return Math.min(grown, fetchLimited);
 }
 
