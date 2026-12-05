@@ -10,6 +10,7 @@ How wet the hull is (`wet`) and how hard it lands after a jump (`landing`) feed 
 and an outside pitch moment from the sails (boat.ts sailPitchMoment) lets a pressed catamaran bury its
 bows and pitchpole. A moving hull also gets dynamic lift (runningTrim): water hitting the bottom
 pushes the bow up, so a fast boat runs level or slightly bow-up instead of digging in.
+A board (YachtSpec.board) also pops off wave crests and its rider keeps the nose from burying.
 Edit this file to change how the boat floats. Copy its test file when adding another hull model.
 */
 
@@ -87,6 +88,8 @@ export interface FloatState {
   wet: number;
   /** Downward speed relative to the water when the hull landed during the last step, m/s (0 = no landing). */
   landing: number;
+  /** Board only: fastest rise of the water under the hull while climbing this wave face, m/s. */
+  rampVel?: number;
 }
 
 /** Steepest pitch the hull can reach, rad (past ~62° it pitchpoles, see capsize.ts). */
@@ -302,6 +305,17 @@ export class Hydrostatics {
     state.waterLevel = mean;
     state.waterPitch = waterPitch;
     state.hasWater = true;
+    // A board pops off crests: climbing a wave face lifts it, and when the face ends it keeps most
+    // of that upward speed instead of sticking to the water, so it takes off (only for boards).
+    const pop = this.spec.board?.pop ?? 0;
+    if (pop > 0 && dt > 0) {
+      const ramp = state.rampVel ?? 0;
+      if (waterVel > ramp) state.rampVel = waterVel;
+      else if (ramp > 0.5 && waterVel < ramp * 0.3 && state.wet > 0.3) {
+        state.heaveVel = Math.max(state.heaveVel, ramp * pop);
+        state.rampVel = 0;
+      } else state.rampVel = ramp * Math.exp(-dt / 1.5);
+    }
 
     // Dynamic lift: water hitting the moving bottom holds the hull near its running trim, like a
     // wing. Its stiffness grows with speed squared, so it balances the sails' drive, which also grows.
@@ -330,11 +344,13 @@ export class Hydrostatics {
       // Pitch relative to the water. Once the bow is buried deep (the deck goes under) the bottom
       // no longer lifts it, so a boat that stuffs its bow into a wave can still pitchpole.
       const rel = state.pitch - waterPitch;
-      const bowLift = kDyn * clamp(trim - rel, -10 * DEG, 10 * DEG) * (1 - smoothstep(15 * DEG, 30 * DEG, -rel));
+      const bowLift = kDyn * clamp(trim - rel, -10 * DEG, 10 * DEG) * (this.spec.board ? 1 : 1 - smoothstep(15 * DEG, 30 * DEG, -rel));
       const heaveAcc = (wet.force - weight - heaveDrag) / heaveMass;
       const gravityPitch = Math.cos(state.pitch) * this.cgZ * weight;
       // The sails' push only tips the hull while the water holds it back.
-      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag + (extraPitch + bowLift) * Math.min(1, wetness)) / pitchInertia;
+      // A board's rider keeps it level with the water under it with the feet, even in the air.
+      const riderPitch = this.spec.board ? -pitchInertia * (16 * rel + 5 * (state.pitchVel - waterPitchVel)) : 0;
+      const pitchAcc = (wet.pitchMoment + gravityPitch - pitchDrag + (extraPitch + bowLift) * Math.min(1, wetness) + riderPitch) / pitchInertia;
       const rollAcc =
         ((wet.rollMoment - calm.rollMoment) * this.waveRollGain - this.rollStiffness * state.roll - (this.rollDamp + rigRollDamping) * state.rollVel) / this.rollInertia;
       // A hull that was flying and touches the water again has landed: remember how hard.

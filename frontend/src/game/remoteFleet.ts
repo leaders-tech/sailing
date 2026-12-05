@@ -11,7 +11,7 @@ import type { BoatColors } from "../shared/types";
 import { BOT_CREWS, makeLabel } from "./fleet";
 import { toLook } from "./shop/colors";
 import type { FoamField } from "./render/foam";
-import { YachtModel } from "./render/yachtModel";
+import { createBoatModel, type BoatModel } from "./render/yachtModel";
 import { apparentWind, computeSailForces, createBoatState, idealSheet, sailPitchMoment, sailRollDamping, type SailResult } from "./sim/boat";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { DEG, wrapPi } from "./sim/math";
@@ -99,7 +99,7 @@ interface RemoteBoat {
   /** Colours the model was built with, as a key to notice changes. */
   lookKey: string;
   color: string;
-  model: YachtModel;
+  model: BoatModel;
   label: THREE.Sprite;
   hydro: Hydrostatics;
   float: FloatState;
@@ -121,7 +121,7 @@ export class RemoteFleet {
     const spec = yachtById(yachtId);
     const color = tagColor(id, colors);
     const look = isBotId(id) ? { hull: BOT_CREWS[(-id - 1) % BOT_CREWS.length].hull } : toLook(colors);
-    const model = new YachtModel(spec, look);
+    const model = createBoatModel(spec, look);
     const label = makeLabel(name, color);
     this.group.add(model.group, label);
     this.boats.set(id, { id, name, spec, lookKey, color, model, label, hydro: new Hydrostatics(spec), float: createFloatState(), snaps, shown: null });

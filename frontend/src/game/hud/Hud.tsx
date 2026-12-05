@@ -386,6 +386,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
           hoistKey="1"
           onHoist={() => onAction("main")}
         />
+        {t.sailPlan.jib ? (
         <SailBar
           name="Jib"
           kind="jib"
@@ -398,6 +399,8 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
           hoistKey="2"
           onHoist={() => onAction("jib")}
         />
+        ) : null}
+        {t.sailPlan.gennaker ? (
         <SailBar
           name="Gennaker"
           kind="gennaker"
@@ -410,6 +413,7 @@ export function Hud({ t, showHelp, onToggleHelp, onAction }: { t: Telemetry; sho
           hoistKey="3"
           onHoist={() => onAction("gennaker")}
         />
+        ) : null}
         <div className="flex flex-wrap gap-2 text-xs">
           <button
             className={`pointer-events-auto rounded-full px-3 py-1 ${t.autoTrim ? "bg-emerald-500/80" : "bg-white/10 hover:bg-white/20"}`}

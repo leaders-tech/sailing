@@ -22,7 +22,7 @@ from backend.tests.conftest import login
 def test_server_boat_list_matches_the_game_yachts() -> None:
     yachts_ts = Path(__file__).resolve().parents[2] / "frontend" / "src" / "game" / "sim" / "yachts.ts"
     game_ids = set(re.findall(r'^  id: "(\w+)",$', yachts_ts.read_text(), flags=re.MULTILINE))
-    assert "sprint20" in game_ids
+    assert {"sprint20", "waverider"} <= game_ids
     assert game_ids == set(BOAT_PRICES)
 
 
@@ -137,3 +137,12 @@ async def test_boat_colors_are_saved_and_checked(client, create_user, auth_heade
     # null goes back to the yacht's own colours.
     reset = await client.post("/api/shop/colors", json={"hull": None, "sail": None}, headers=auth_headers)
     assert (await reset.json())["data"]["wallet"]["colors"] == {"hull": None, "sail": None}
+
+
+@pytest.mark.asyncio
+async def test_wave_rider_board_is_in_the_shop(client, create_user, auth_headers) -> None:
+    await _login_new(client, create_user, auth_headers)
+    assert BOAT_PRICES["waverider"] == 0
+    chosen = await client.post("/api/shop/select", json={"boat_id": "waverider"}, headers=auth_headers)
+    assert chosen.status == 200
+    assert (await chosen.json())["data"]["wallet"]["selected"] == "waverider"

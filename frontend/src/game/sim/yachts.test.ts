@@ -82,7 +82,8 @@ function tack(spec: YachtSpec, windKn = 12) {
 describe("new boats", () => {
   it("Cat 20 is the fastest boat on a reach", () => {
     const cat = sail(CAT_20, 100).kn;
-    for (const y of YACHTS) if (y !== CAT_20) expect(cat, y.name).toBeGreaterThan(sail(y, 100).kn + 1);
+    // The Wave Rider board is in a class of its own (see board.test.ts).
+    for (const y of YACHTS) if (y !== CAT_20 && !y.board) expect(cat, y.name).toBeGreaterThan(sail(y, 100).kn + 1);
   });
 
   it("Cat 20 barely heels, even in a breeze", () => {

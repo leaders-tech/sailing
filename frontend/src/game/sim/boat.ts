@@ -8,6 +8,7 @@ Body frame: f = forward, r = starboard (right). Heel > 0 means starboard side do
 */
 
 import { clamp, DEG, lerp, smoothstep, wrapPi } from "./math";
+import { boardAirStep, hikingArm } from "./board";
 import { rollGyradius } from "./hull";
 import type { SailSpec, YachtSpec } from "./yachts";
 
@@ -67,6 +68,8 @@ export interface BoatState {
   heelRate: number;
   /** True after a capsize or pitchpole: the boat lies on its side until the crew rights it (capsize.ts). */
   capsized?: boolean;
+  /** Board only: speed already gained by air strafing in this jump, m/s (sim/board.ts). */
+  airGain?: number;
 }
 
 export interface ApparentWind {
@@ -189,11 +192,18 @@ export function computeSailForces(spec: YachtSpec, state: BoatState, controls: B
   // Dead downwind the gennaker hides behind the main and collapses.
   const gennShadow = 1 - 0.6 * smoothstep(150 * DEG, 175 * DEG, awa) * mainHoist;
   const gennaker = sailForce(aw.awF, aw.awR, controls.gennakerSheet ?? 0.5, spec.gennaker, state.heel, spec.gennaker.area * gennHoist * gennShadow);
+  // A board's rider can only hold so much: in a big gust the sail spills the rest.
+  if (spec.board) {
+    const f = Math.hypot(main.driveForce, main.sideForce);
+    const k = Math.min(1, spec.board.maxSailForce / Math.max(1e-6, f));
+    main.driveForce *= k;
+    main.sideForce *= k;
+  }
 
   // A reefed or half-lowered main has its centre of effort lower down.
   const mainCe = spec.main.ceHeight * (0.55 + 0.45 * mainHoist);
-  // Hull and rig windage.
-  const windage = 0.5 * RHO_AIR * 0.9 * 3.2 * aw.speed;
+  // Hull and rig windage (a board has only its rider in the wind).
+  const windage = 0.5 * RHO_AIR * 0.9 * (spec.board ? 0.7 : 3.2) * aw.speed;
   const forward = main.driveForce + jib.driveForce + gennaker.driveForce + windage * aw.awF;
   const side = main.sideForce + jib.sideForce + gennaker.sideForce + windage * aw.awR;
   const heelMoment =
@@ -223,7 +233,9 @@ export function sailPitchMoment(spec: YachtSpec, f: SailForces, c: Pick<BoatCont
     return drive + lift + press;
   };
   const mainCe = spec.main.ceHeight * (0.55 + 0.45 * clamp(c.mainHoist ?? 1, 0, 1));
-  return (
+  // A windsurf rider leans back against the rig and carries most of its pull through the body.
+  const rider = spec.board ? 0.3 : 1;
+  return rider * (
     one(f.main, mainCe, spec.main.ceX, 0) +
     one(f.jib, spec.jib.ceHeight, spec.jib.ceX, JIB_LIFT_TILT) +
     one(f.gennaker, spec.gennaker.ceHeight, spec.gennaker.ceX, GENNAKER_LIFT_TILT)
@@ -244,11 +256,16 @@ export function rightingArm(spec: YachtSpec, heel: number): number {
     return Math.sign(heel) * Math.min(spec.gm * Math.sin(a), flying);
   }
   const gz = spec.gm * Math.sin(a) * (1 - Math.pow(a / (125 * DEG), 2) * 0.9);
-  return Math.sign(heel) * gz;
+  // A board's rider hangs out on the boom (zero for every other yacht).
+  return Math.sign(heel) * gz + hikingArm(spec, heel);
 }
 
 /** How far auto-trim and bots ease the main when the boat heels too much (0 .. ~0.5 of the sheet). */
 export function depowerEase(spec: YachtSpec, heel: number): number {
+  if (spec.board) {
+    // A windsurfer opens the sail early and a long way.
+    return clamp((Math.abs(heel) - (spec.depowerHeelDeg ?? 12) * DEG) / (10 * DEG), 0, 1) * 0.6;
+  }
   if (spec.hulls === 2) {
     // A catamaran crew eases hard as soon as a hull flies, or it would go over.
     return clamp((Math.abs(heel) - (spec.depowerHeelDeg ?? 6) * DEG) / (8 * DEG), 0, 1) * 0.55;
@@ -452,6 +469,8 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   s.heel = clamp(s.heel + s.heelRate * dt, -100 * DEG, 100 * DEG);
   s.heading = wrapPi(s.heading + s.yawRate * dt);
   if (Math.abs(s.heel) > capsizeHeel(spec)) s.capsized = true;
+  // Board only: the rider steers and air-strafes while flying (no-op for other yachts).
+  boardAirStep(spec, s, c, wet, dt);
 
   const sinH = Math.sin(s.heading);
   const cosH = Math.cos(s.heading);

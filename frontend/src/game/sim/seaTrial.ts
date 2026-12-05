@@ -7,6 +7,7 @@ Copy it to measure another motion (yaw, speed) in a seaway.
 */
 
 import { apparentWind, createBoatState, depowerEase, idealSheet, sailPitchMoment, sailRollDamping, stepBoat, type BoatControls, type SailForces } from "./boat";
+import { boardLanding } from "./board";
 import { createFloatState, Hydrostatics } from "./buoyancy";
 import { isPitchpole } from "./capsize";
 import { DEG, KNOT } from "./math";
@@ -36,6 +37,9 @@ export interface SeaTrialResult {
   capsized: boolean;
   /** True when the boat went over end over end (bow dug in), not sideways. */
   pitchpoled: boolean;
+  /** Board only: how many times it landed after a jump. All boats: seconds spent clear of the water. */
+  landings: number;
+  airborneSeconds: number;
 }
 
 export interface SeaTrialOptions {
@@ -71,6 +75,8 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
   const pitchRates: number[] = [];
   let forces: SailForces | null = null;
   let pitchpoled = false;
+  let landings = 0;
+  let airborne = 0;
   for (let t = 0; t < seconds; t += frame) {
     const wh = water(t);
     const sailPitch = forces ? sailPitchMoment(spec, forces, c, s.heel) : 0;
@@ -80,6 +86,9 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
       s.capsized = true;
       pitchpoled = true;
     }
+    // A board lands without losing speed (sim/board.ts). Other yachts keep the old trial coupling.
+    if (fl.landing > 0) boardLanding(spec, s);
+    if (fl.landing > 0 && spec.board) landings++;
     const grip = waterGrip(fl.wet);
     const loads = waveLoads(spec, s.x, s.z, s.heading, Math.PI, wh);
     for (let k = 0; k < frame / physics - 1e-6; k++) {
@@ -101,6 +110,7 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
       pitchRates.push(fl.pitchVel / DEG);
       heaves.push(fl.heave - (opts.calm ? 0 : waves.heightAt(s.x, s.z, t)));
       speeds.push(Math.hypot(s.u, s.v) / KNOT);
+      if (fl.wet < 0.05) airborne += frame;
     }
   }
   const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
@@ -123,5 +133,7 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
     speedKn: mean(speeds),
     capsized: Boolean(s.capsized),
     pitchpoled,
+    landings,
+    airborneSeconds: airborne,
   };
 }

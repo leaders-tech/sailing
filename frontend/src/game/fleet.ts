@@ -8,7 +8,7 @@ Copy it as a starting point for other boats that share the water (multiplayer gh
 
 import * as THREE from "three";
 import type { FoamField } from "./render/foam";
-import { YachtModel } from "./render/yachtModel";
+import { createBoatModel, type BoatModel } from "./render/yachtModel";
 import type { RemoteState } from "./remoteFleet";
 import { sailPitchMoment, sailRollDamping } from "./sim/boat";
 import { BOT_SKILLS, BotSkipper, type BotEntry } from "./sim/bot";
@@ -54,7 +54,7 @@ interface Bot {
   skipper: BotSkipper;
   spec: YachtSpec;
   hydro: Hydrostatics;
-  model: YachtModel;
+  model: BoatModel;
   float: FloatState;
   label: THREE.Sprite;
   css: string;
@@ -120,7 +120,7 @@ export class Fleet {
       // Start on a reach across the wind, alternating sides.
       const heading = windFrom + (i % 2 === 0 ? 1 : -1) * 95 * DEG;
       const skipper = new BotSkipper(crew.name, spec, own, x, z, heading, skill, (0.25 + 0.25 * i) % 1, i + 1);
-      const model = new YachtModel(spec, { hull: crew.hull });
+      const model = createBoatModel(spec, { hull: crew.hull });
       const label = makeLabel(crew.name, crew.css);
       this.group.add(model.group, label);
       this.bots.push({ skipper, spec, hydro: new Hydrostatics(spec), model, float: createFloatState(), label, css: crew.css, hull: crew.hull, reported: false });

@@ -24,6 +24,26 @@ export interface SailSpec {
   flogDrag?: number;
 }
 
+/**
+ * Special rules for a windsurf-like board (sim/board.ts). Only a yacht with `board` set uses them.
+ */
+export interface BoardRules {
+  /** Yaw rate the rider can twist the board to in the air at full steering, rad/s. */
+  airTurnRate: number;
+  /** Air strafe: speed gained per second of full turning in the air, m/s². */
+  airAccel: number;
+  /** Most speed one jump can add by air strafing, m/s. */
+  maxAirGain: number;
+  /** Righting arm of the rider hanging off the boom, m (on top of the board's own stability). */
+  hikingArm: number;
+  /** Most force the rider can hold on the rig, N: in a gust the rider lets the sail spill the rest. */
+  maxSailForce: number;
+  /** Share of the speed climbing a wave face that the board keeps when it leaves the crest (pops off). */
+  pop: number;
+  /** Seconds of holding the righting key to get back up after a fall. */
+  rightingSeconds: number;
+}
+
 /** Ratings from 1 to 10 shown as bars in the boat shop. */
 export interface YachtStats {
   speed: number;
@@ -51,6 +71,8 @@ export interface YachtSpec {
    * softly capped at this fraction of the boat's weight. Leave out for normal displacement hulls.
    */
   waveDragCap?: number;
+  /** Windsurf-like board: one sail, air control, soft landings, rider hiking (sim/board.ts). */
+  board?: BoardRules;
   /** Heel, degrees, where auto-trim and bots start easing the main. Default 22. */
   depowerHeelDeg?: number;
   /** Hull paint and the stripe at the deck edge, as 0xRRGGBB. */
@@ -441,11 +463,69 @@ export const CAT_20: YachtSpec = {
   gennakerFoot: 4.0,
 };
 
-export const YACHTS: YachtSpec[] = [FIRST_25, SPORT_20, SPRINT_20, SKIFF_18, RACER_30, CAT_20, RACER_40];
+/**
+ * Windsurf-style board for the arcade fans: one sail on a free-standing rig, a fin, and a rider who
+ * hangs out on the boom. Tiny and light, so it pops off every wave crest; it turns in the air, an
+ * S-turn in the air adds speed, it lands without slowing down, and it almost never falls over.
+ * Jib and gennaker have zero area: it has only its one sail.
+ */
+export const WAVE_RIDER: YachtSpec = {
+  id: "waverider",
+  name: "Wave Rider",
+  blurb: "Windsurf board for wave jumpers. One sail, flies off crests, S-turn in the air for speed.",
+  price: 0,
+  stats: { speed: 10, upwind: 8, stability: 10, handling: 10 },
+  board: {
+    airTurnRate: 2.4,
+    airAccel: 3.5,
+    maxAirGain: 4,
+    hikingArm: 3.2,
+    maxSailForce: 1400,
+    pop: 0.9,
+    rightingSeconds: 1,
+  },
+  waveDragCap: 0.02,
+  depowerHeelDeg: 18,
+  hullColor: 0xf7f7f2,
+  stripeColor: 0xff5a1f,
+  hullDepth: 0.07,
+  loa: 2.5,
+  lwl: 2.3,
+  beam: 0.68,
+  // Board 12 kg, rig 13 kg, rider 85 kg.
+  mass: 110,
+  gm: 0.35,
+  wettedArea: 0.85,
+  keelArea: 0.07,
+  rudderArea: 0.06,
+  rudderX: -1.0,
+  motorThrust: 120,
+  main: { area: 6.5, ceHeight: 2.3, ceX: -0.1, minAngle: 2, maxAngle: 90, stallAngle: 22, maxLift: 1.5 },
+  jib: { area: 0, ceHeight: 1, ceX: 0, minAngle: 9, maxAngle: 70, stallAngle: 19, maxLift: 1.35 },
+  gennaker: { area: 0, ceHeight: 1, ceX: 0, minAngle: 34, maxAngle: 115, stallAngle: 30, maxLift: 1.7 },
+  freeboard: 0.1,
+  mastX: 0.25,
+  mastHeight: 4.6,
+  boomHeight: 1.45,
+  boomLength: 1.9,
+  jibFoot: 0,
+  forestayHeight: 0,
+  keelDepth: 0.4,
+  bowspritLength: 0,
+  gennakerLuff: 0,
+  gennakerFoot: 0,
+};
+
+export const YACHTS: YachtSpec[] = [FIRST_25, SPORT_20, SPRINT_20, SKIFF_18, RACER_30, CAT_20, RACER_40, WAVE_RIDER];
 
 /** True for a two-hulled boat. */
 export function isCatamaran(spec: YachtSpec): boolean {
   return spec.hulls === 2;
+}
+
+/** True when the yacht carries this sail at all (a windsurf board has no jib or gennaker). */
+export function hasSail(spec: YachtSpec, sail: "jib" | "gennaker"): boolean {
+  return spec[sail].area > 0;
 }
 
 export function yachtById(id: string): YachtSpec {

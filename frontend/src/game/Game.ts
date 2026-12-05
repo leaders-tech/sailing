@@ -19,18 +19,19 @@ import { FoamField } from "./render/foam";
 import { MarkBuoys } from "./render/marks";
 import { Ocean } from "./render/ocean";
 import { Spray } from "./render/spray";
-import { YachtModel } from "./render/yachtModel";
+import { createBoatModel, type BoatModel } from "./render/yachtModel";
 import { Autopilot } from "./sim/autopilot";
 import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullOffsets, hullShape, type HullShape } from "./sim/hull";
 import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, sailPitchMoment, sailRollDamping, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
+import { boardLanding } from "./sim/board";
 import { isPitchpole, RightingCrew } from "./sim/capsize";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
 import { slamSpeedFactor, waterGrip, waveLoads } from "./sim/seaway";
 import { stormFactor, WaveSet } from "./sim/waves";
 import { WindField, type WindMode } from "./sim/wind";
-import { FIRST_25, yachtById, type YachtSpec } from "./sim/yachts";
+import { FIRST_25, hasSail, yachtById, type YachtSpec } from "./sim/yachts";
 
 export interface Telemetry {
   speedKn: number;
@@ -54,6 +55,8 @@ export interface Telemetry {
   mainAoaDeg: number;
   jibAoaDeg: number;
   gennakerAoaDeg: number;
+  /** Which sails this boat has at all (a windsurf board has only its one sail). */
+  sailPlan: { jib: boolean; gennaker: boolean };
   /** How much of each sail is set now (0..1) and where it is heading. */
   sails: { main: number; jib: number; gennaker: number; mainTarget: number; jibTarget: number; gennakerTarget: number };
   autoTrim: boolean;
@@ -148,7 +151,7 @@ export class Game {
   private ocean: Ocean;
   private foam: FoamField;
   private spray: Spray;
-  private yacht: YachtModel;
+  private yacht: BoatModel;
   private buoys: MarkBuoys;
   /** The player's chosen paint (see shop/colors.ts). */
   private paint: BoatColors = noColors();
@@ -251,7 +254,7 @@ export class Game {
     this.hullShape = hullShape(this.spec);
     // Fog is always set (so materials never recompile), but only thick under the water.
     this.scene.fog = this.fog;
-    this.yacht = new YachtModel(this.spec, toLook(this.paint));
+    this.yacht = createBoatModel(this.spec, toLook(this.paint));
     this.scene.add(this.yacht.group);
     this.spray = new Spray();
     this.scene.add(this.spray.points);
@@ -291,7 +294,7 @@ export class Game {
   private rebuildModel() {
     this.scene.remove(this.yacht.group);
     this.yacht.dispose();
-    this.yacht = new YachtModel(this.spec, toLook(this.paint));
+    this.yacht = createBoatModel(this.spec, toLook(this.paint));
     this.scene.add(this.yacht.group);
   }
 
@@ -345,12 +348,14 @@ export class Game {
 
   /** Jib: out → half furled → furled → out. */
   cycleJib() {
+    if (!hasSail(this.spec, "jib")) return this.say(`The ${this.spec.name} has only one sail.`);
     const t = this.sailTarget;
     t.jib = t.jib > 0.9 ? 0.5 : t.jib > 0.1 ? 0 : 1;
   }
 
   /** Gennaker: set it from the bow hatch, or take it back in. */
   toggleGennaker() {
+    if (!hasSail(this.spec, "gennaker")) return this.say(`The ${this.spec.name} has only one sail.`);
     this.sailTarget.gennaker = this.sailTarget.gennaker > 0.5 ? 0 : 1;
   }
 
@@ -822,8 +827,8 @@ export class Game {
     const rigDamping = b.capsized ? 0 : sailRollDamping(this.spec, this.controls, this.forces?.apparent.speed ?? 0);
     this.hydro.step(fl, b.heel, b.x, b.z, b.heading, this.waterHeight, dt, sailPitch, rigDamping, b.capsized ? 0 : b.u);
     const grip = waterGrip(fl.wet);
-    // Landing after a jump: the water brakes the hull hard.
-    if (fl.landing > 0) {
+    // Landing after a jump: the water brakes the hull hard (a board lands and keeps its speed).
+    if (fl.landing > 0 && !boardLanding(this.spec, b)) {
       const keep = slamSpeedFactor(fl.landing);
       b.u *= keep;
       b.v *= keep;
@@ -859,7 +864,7 @@ export class Game {
       this.say("Capsized! Hold U for a few seconds to right the boat.");
     }
     // The crew rights the boat while U is held.
-    if (this.crew.update(b, this.input.isDown("KeyU"), this.realDt)) {
+    if (this.crew.update(b, this.input.isDown("KeyU"), this.realDt, this.spec.board?.rightingSeconds)) {
       fl.pitch = 0;
       fl.pitchVel = 0;
       fl.roll = 0;
@@ -1160,6 +1165,7 @@ export class Game {
       mainAoaDeg: (f?.main.aoa ?? 0) / DEG,
       jibAoaDeg: (f?.jib.aoa ?? 0) / DEG,
       gennakerAoaDeg: (f?.gennaker.aoa ?? 0) / DEG,
+      sailPlan: { jib: hasSail(this.spec, "jib"), gennaker: hasSail(this.spec, "gennaker") },
       sails: {
         main: this.controls.mainHoist ?? 1,
         jib: this.controls.jibHoist ?? 1,
@@ -1212,6 +1218,10 @@ export class Game {
     if (b.capsized) return "Capsized! Hold U for a few seconds: the crew pulls the boat back upright.";
     if (this.controls.motorOn) return "Motor on: E / Q throttle, X to idle, M to stop the engine.";
     if (Math.abs(twa) < 32 * DEG && speed < 1.2) return "In irons: the bow points into the wind. Steer away with A / D until the sails fill.";
+    if (this.spec.board) {
+      if (this.float.wet < 0.15) return "Airborne! S-turn with A / D in the air for extra speed, then land pointing the way you fly.";
+      if (this.windNow.speed / KNOT > 30) return "Storm! The rider hangs out and lets the sail spill. Jump off the crests and S-turn in the air.";
+    }
     const windKn = this.windNow.speed / KNOT;
     if (windKn > 30 && (this.controls.mainHoist ?? 1) > 0.7 && !this.controls.motorOn)
       return "Gale! Too much sail: reef the main (1) and furl the jib (2), or the boat will broach.";

@@ -104,7 +104,7 @@ export class BotSkipper {
     // A bot crew that capsized rights the boat after a few seconds, like a player holding the key.
     if (b.capsized) {
       this.capsizedFor += dt;
-      if (this.capsizedFor > RIGHTING_SECONDS + 1) {
+      if (this.capsizedFor > (this.spec.board?.rightingSeconds ?? RIGHTING_SECONDS) + 1) {
         rightBoat(b);
         this.capsizedFor = 0;
       }

@@ -33,6 +33,16 @@ describe("BoatShop", () => {
     expect(onSelect).toHaveBeenCalledWith("sprint20");
   });
 
+  it("lists the Wave Rider board with its own drawing", () => {
+    const onSelect = vi.fn();
+    render(<BoatShop wallet={{ coins: 0, owned: ["cruiser25"], selected: "cruiser25" }} error="" onBuy={vi.fn()} onSelect={onSelect} />);
+    const card = within(screen.getByTestId("boat-waverider"));
+    expect(card.getByText("Wave Rider")).toBeInTheDocument();
+    expect(card.getByRole("img", { name: "Wave Rider drawing" })).toBeInTheDocument();
+    fireEvent.click(card.getByRole("button", { name: "Sail this boat" }));
+    expect(onSelect).toHaveBeenCalledWith("waverider");
+  });
+
   it("lets the player pick hull and sail colours", () => {
     const onColors = vi.fn();
     render(

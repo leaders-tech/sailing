@@ -149,6 +149,13 @@ def test_host_can_pick_the_sprint_20_for_a_bot() -> None:
     assert rooms.view(room, 0)["bots"][0]["yacht"] == "sprint20"
 
 
+def test_host_can_race_wave_rider_bots() -> None:
+    rooms = RoomManager(random.Random(8))
+    room = rooms.create(make(rooms, 1), "Boards", "race", now=0)
+    rooms.set_bots(1, [{"yacht": "waverider", "skill": 2}, {"yacht": "cat20", "skill": 0}])
+    assert [b["yacht"] for b in rooms.view(room, 0)["bots"]] == ["waverider", "cat20"]
+
+
 def test_bots_race_and_finish_in_the_results() -> None:
     rooms = RoomManager(random.Random(8))
     room = rooms.create(make(rooms, 1), "Bots", "race", now=0)

@@ -3,13 +3,15 @@ Procedural 3D yacht: hull, deck, cabin, keel, rudder, rig, and sails whose shape
 the physics (sail angle, fullness, luffing flutter, boom swing on gybes). The main lowers onto the
 boom in folds, the jib rolls up around the forestay, and the gennaker is a cloth (gennakerCloth.ts).
 A catamaran gets two hulls, beams, a trampoline, daggerboards and twin rudders instead of the
-cabin, cockpit and keel. Edit this file to change how the boat looks. Boat size comes from sim/yachts.ts.
+cabin, cockpit and keel. A windsurf board uses BoardModel (boardModel.ts) via createBoatModel.
+Edit this file to change how the boat looks. Boat size comes from sim/yachts.ts.
 
 Local frame: x = starboard, y = up, z = aft (the bow points to -z). y = 0 is the waterline.
 */
 
 import * as THREE from "three";
 import type { SailResult } from "../sim/boat";
+import { BoardModel } from "./boardModel";
 import { GennakerCloth, type GennakerGeometry } from "./gennakerCloth";
 import { makeTranslucent } from "./translucent";
 import { hullOffsets, hullShape, sectionPoint, type HullShape } from "../sim/hull";
@@ -61,7 +63,7 @@ const DECK_COLUMNS: [number, DeckLevel][] = [
     .map(([u, l]) => [-u, l] as [number, DeckLevel]),
 ];
 
-function buildHull(spec: YachtSpec, hullColor?: number): THREE.BufferGeometry {
+export function buildHull(spec: YachtSpec, hullColor?: number): THREE.BufferGeometry {
   const shape = hullShape(spec);
   const positions: number[] = [];
   const colors: number[] = [];
@@ -134,7 +136,7 @@ function buildHull(spec: YachtSpec, hullColor?: number): THREE.BufferGeometry {
  * with coamings, seats and a floor. Built from rows (stations) and columns (side fractions);
  * repeated rows/columns form the vertical walls, so there are no gaps or overlapping boxes.
  */
-function buildDeck(spec: YachtSpec, cockpit = true): THREE.BufferGeometry {
+export function buildDeck(spec: YachtSpec, cockpit = true): THREE.BufferGeometry {
   const shape = hullShape(spec);
   const levelColour: Record<DeckLevel | "wall", THREE.Color> = {
     deck: new THREE.Color(0xd9d4c7),
@@ -186,7 +188,7 @@ function buildDeck(spec: YachtSpec, cockpit = true): THREE.BufferGeometry {
 }
 
 /** A sail mesh made of a grid of vertices that is rebuilt every frame. */
-class SailMesh {
+export class SailMesh {
   mesh: THREE.Mesh;
   private geo: THREE.BufferGeometry;
   private pos: Float32Array;
@@ -715,4 +717,18 @@ export class YachtModel {
     for (const d of this.disposables) d.dispose();
     this.gennaker.dispose();
   }
+}
+
+/** What the game, bots and remote boats need from a boat's 3D model (YachtModel or BoardModel). */
+export interface BoatModel {
+  group: THREE.Group;
+  spec: YachtSpec;
+  update(input: YachtVisualInput): void;
+  helmPosition(out: THREE.Vector3): THREE.Vector3;
+  dispose(): void;
+}
+
+/** The right 3D model for a yacht: a windsurf board gets BoardModel, everything else YachtModel. */
+export function createBoatModel(spec: YachtSpec, look: BoatLook = {}): BoatModel {
+  return spec.board ? new BoardModel(spec, look) : new YachtModel(spec, look);
 }

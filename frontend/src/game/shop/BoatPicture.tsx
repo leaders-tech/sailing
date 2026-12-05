@@ -1,6 +1,6 @@
 /*
 A small side-view drawing of a yacht, made from its numbers in sim/yachts.ts (hull length, freeboard,
-mast height, colours). Used on the boat shop cards. A catamaran shows its second hull behind.
+mast height, colours). Used on the boat shop cards. A catamaran shows its second hull behind; a windsurf board shows its rider.
 `colors` paints it in the player's chosen hull and sail colours.
 Edit this file to change how the shop pictures look. Copy it for another small SVG preview.
 */
@@ -42,7 +42,17 @@ export function BoatPicture({ spec, colors }: { spec: YachtSpec; colors?: BoatCo
       <line x1={mastX} y1={deck} x2={mastX} y2={top} stroke="#cbd5e1" strokeWidth="0.15" />
       {/* Mainsail from the mast to the boom end, and the jib from the forestay to the bow. */}
       <path d={`M${mastX - 0.1} ${top + 0.3} L${mastX - 0.1} ${boom} L${mastX - spec.boomLength * scale} ${boom} Z`} fill={sailFill} opacity="0.95" />
-      <path d={`M${mastX + 0.15} ${stay} L${bow - 0.2} ${deck - 0.2} L${bow - spec.jibFoot * scale * 0.95} ${deck - 0.3} Z`} fill={sailFill} opacity="0.85" />
+      {spec.jibFoot > 0 ? (
+        <path d={`M${mastX + 0.15} ${stay} L${bow - 0.2} ${deck - 0.2} L${bow - spec.jibFoot * scale * 0.95} ${deck - 0.3} Z`} fill={sailFill} opacity="0.85" />
+      ) : null}
+      {/* A windsurf board has a rider hanging on the boom instead of a jib. */}
+      {spec.board ? (
+        <g stroke="#0f172a" strokeWidth="0.35" strokeLinecap="round">
+          <line x1={mastX - 1.6} y1={deck} x2={mastX - 2.2} y2={boom + 0.6} />
+          <line x1={mastX - 2.2} y1={boom + 0.6} x2={mastX - 0.6} y2={boom} />
+          <circle cx={mastX - 2.35} cy={boom - 0.1} r="0.45" fill="#0f172a" />
+        </g>
+      ) : null}
     </svg>
   );
 }

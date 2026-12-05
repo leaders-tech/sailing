@@ -15,6 +15,7 @@ BOAT_PRICES: dict[str, int] = {
     "racer30": 0,
     "cat20": 0,
     "racer40": 0,
+    "waverider": 0,
 }
 
 # Every new player gets this boat for free.

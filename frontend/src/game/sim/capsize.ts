@@ -36,14 +36,15 @@ export class RightingCrew {
 
   /**
    * Call every frame. `holding` = the righting key is down. Letting go makes the boat fall back
-   * slowly. Returns true on the frame the boat comes upright (and rights it).
+   * slowly. `seconds` = how long it takes (a board's rider is quicker). Returns true on the frame the
+   * boat comes upright (and rights it).
    */
-  update(s: BoatState, holding: boolean, dt: number): boolean {
+  update(s: BoatState, holding: boolean, dt: number, seconds = RIGHTING_SECONDS): boolean {
     if (!s.capsized) {
       this.progress = 0;
       return false;
     }
-    this.progress = holding ? this.progress + dt / RIGHTING_SECONDS : Math.max(0, this.progress - dt / RIGHTING_SECONDS);
+    this.progress = holding ? this.progress + dt / seconds : Math.max(0, this.progress - dt / seconds);
     if (this.progress < 1) return false;
     this.progress = 0;
     rightBoat(s);
