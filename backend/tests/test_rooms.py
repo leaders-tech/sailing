@@ -142,6 +142,13 @@ def test_host_resets_one_player_or_everyone() -> None:
         rooms.reset_targets(1, 99)
 
 
+def test_host_can_pick_the_sprint_20_for_a_bot() -> None:
+    rooms = RoomManager(random.Random(8))
+    room = rooms.create(make(rooms, 1), "Sprint", "race", now=0)
+    rooms.set_bots(1, [{"yacht": "sprint20", "skill": 1}])
+    assert rooms.view(room, 0)["bots"][0]["yacht"] == "sprint20"
+
+
 def test_bots_race_and_finish_in_the_results() -> None:
     rooms = RoomManager(random.Random(8))
     room = rooms.create(make(rooms, 1), "Bots", "race", now=0)

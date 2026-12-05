@@ -1,6 +1,7 @@
 /*
 Unit tests for the yacht line-up: every yacht must sail sensibly, and they must differ the way
 the boat shop promises (Cat 20 fastest on a reach and hardly heels, Skiff 18 planes downwind,
+Sprint 20 planes downwind nearly as fast as the cat,
 Racer 40 quickest monohull upwind). Shop prices and stats must be sane.
 Edit this file when you add or retune a yacht. Copy a test here for a new yacht.
 */
@@ -9,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { apparentWind, createBoatState, depowerEase, idealSheet, stepBoat, vmgToWind, type BoatControls } from "./boat";
 import { buildHullColumns } from "./buoyancy";
 import { DEG, KNOT, wrapPi } from "./math";
-import { CAT_20, FIRST_25, RACER_30, RACER_40, SKIFF_18, SPORT_20, YACHTS, type YachtSpec } from "./yachts";
+import { CAT_20, FIRST_25, RACER_30, RACER_40, SKIFF_18, SPORT_20, SPRINT_20, YACHTS, type YachtSpec } from "./yachts";
 
 function sail(spec: YachtSpec, twaDeg: number, gennaker = false, windKn = 12) {
   const s = createBoatState(0, 0, twaDeg * DEG);
@@ -107,6 +108,19 @@ describe("new boats", () => {
   it("Racer 40 is the fastest monohull upwind", () => {
     const big = sail(RACER_40, 45).vmgKn;
     for (const y of [FIRST_25, SPORT_20, SKIFF_18, RACER_30]) expect(big, y.name).toBeGreaterThan(sail(y, 45).vmgKn);
+  });
+
+  it("Sprint 20 planes downwind nearly as fast as the Cat 20 and beats every monohull there", () => {
+    const sprint = sail(SPRINT_20, 140, true, 18).kn;
+    const cat = sail(CAT_20, 140, true, 18).kn;
+    expect(sprint).toBeGreaterThan(cat * 0.85);
+    for (const y of [FIRST_25, SPORT_20, SKIFF_18, RACER_30, RACER_40]) expect(sprint, y.name).toBeGreaterThan(sail(y, 140, true, 18).kn);
+  });
+
+  it("Sprint 20 is a monohull: it heels more than the cat and is slower upwind than the Racer 40", () => {
+    expect(SPRINT_20.hulls ?? 1).toBe(1);
+    expect(sail(SPRINT_20, 45).maxHeelDeg).toBeGreaterThan(sail(CAT_20, 45).maxHeelDeg);
+    expect(sail(SPRINT_20, 45).vmgKn).toBeLessThan(sail(RACER_40, 45).vmgKn);
   });
 
   it("the catamaran floats on two hulls", () => {

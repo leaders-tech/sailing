@@ -23,6 +23,16 @@ describe("BoatShop", () => {
     expect(within(screen.getByTestId("boat-cat20")).getByRole("img", { name: "Cat 20 drawing" })).toBeInTheDocument();
   });
 
+  it("lists the Sprint 20 sportboat with its own drawing", () => {
+    const onSelect = vi.fn();
+    render(<BoatShop wallet={{ coins: 0, owned: ["cruiser25"], selected: "cruiser25" }} error="" onBuy={vi.fn()} onSelect={onSelect} />);
+    const card = within(screen.getByTestId("boat-sprint20"));
+    expect(card.getByText("Sprint 20")).toBeInTheDocument();
+    expect(card.getByRole("img", { name: "Sprint 20 drawing" })).toBeInTheDocument();
+    fireEvent.click(card.getByRole("button", { name: "Sail this boat" }));
+    expect(onSelect).toHaveBeenCalledWith("sprint20");
+  });
+
   it("lets the player pick hull and sail colours", () => {
     const onColors = vi.fn();
     render(

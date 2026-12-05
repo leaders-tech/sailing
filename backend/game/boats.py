@@ -10,6 +10,7 @@ from __future__ import annotations
 BOAT_PRICES: dict[str, int] = {
     "cruiser25": 0,
     "sport20": 0,
+    "sprint20": 0,
     "skiff18": 0,
     "racer30": 0,
     "cat20": 0,

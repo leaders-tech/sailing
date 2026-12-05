@@ -184,6 +184,62 @@ export const SPORT_20: YachtSpec = {
   gennakerFoot: 4.6,
 };
 
+/**
+ * One-design planing sportboat in the spirit of the popular 20-foot keelboats: a very light hull
+ * with a deep bulb keel, three crew, a tall fractional rig and a huge gennaker on a retractable
+ * bowsprit. Upwind it is just a quick little keelboat; downwind in a breeze it planes nearly as fast
+ * as the catamaran, but heels and handles like a monohull.
+ */
+export const SPRINT_20: YachtSpec = {
+  id: "sprint20",
+  name: "Sprint 20",
+  blurb: "Featherweight one-design sportboat. Planes downwind almost as fast as the cat.",
+  price: 0,
+  stats: { speed: 9, upwind: 6, stability: 6, handling: 8 },
+  // Flat, light planing hull: once it is on the plane the wave drag hardly grows.
+  waveDragCap: 0.038,
+  depowerHeelDeg: 20,
+  hullColor: 0x2f6db5,
+  stripeColor: 0xf4f4f0,
+  hullDepth: 0.24,
+  loa: 6.15,
+  lwl: 5.9,
+  beam: 2.13,
+  // Hull and bulb keel about 480 kg, plus three crew.
+  mass: 720,
+  gm: 1.15,
+  wettedArea: 6.6,
+  keelArea: 0.62,
+  rudderArea: 0.25,
+  rudderX: -2.8,
+  motorThrust: 550,
+  main: { area: 13.5, ceHeight: 4.0, ceX: -0.3, minAngle: 2, maxAngle: 85, stallAngle: 21, maxLift: 1.5 },
+  jib: { area: 8, ceHeight: 3.0, ceX: 1.6, minAngle: 9, maxAngle: 70, stallAngle: 19, maxLift: 1.35 },
+  gennaker: {
+    area: 36,
+    ceHeight: 4.2,
+    ceX: 2.8,
+    minAngle: 32,
+    maxAngle: 115,
+    stallAngle: 30,
+    maxLift: 1.7,
+    profileDrag: 0.08,
+    inducedDrag: 0.07,
+    flogDrag: 0.5,
+  },
+  freeboard: 0.58,
+  mastX: 0.55,
+  mastHeight: 8.8,
+  boomHeight: 0.95,
+  boomLength: 2.9,
+  jibFoot: 2.2,
+  forestayHeight: 7.0,
+  keelDepth: 1.5,
+  bowspritLength: 1.8,
+  gennakerLuff: 8.6,
+  gennakerFoot: 4.8,
+};
+
 /** Bigger offshore racer: powerful and fast upwind, heavier to turn and needs reefing early. */
 export const RACER_30: YachtSpec = {
   id: "racer30",
@@ -385,7 +441,7 @@ export const CAT_20: YachtSpec = {
   gennakerFoot: 4.0,
 };
 
-export const YACHTS: YachtSpec[] = [FIRST_25, SPORT_20, SKIFF_18, RACER_30, CAT_20, RACER_40];
+export const YACHTS: YachtSpec[] = [FIRST_25, SPORT_20, SPRINT_20, SKIFF_18, RACER_30, CAT_20, RACER_40];
 
 /** True for a two-hulled boat. */
 export function isCatamaran(spec: YachtSpec): boolean {

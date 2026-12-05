@@ -6,6 +6,9 @@ Copy a test pattern here when you add another shop rule.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from backend.app_keys import DB
@@ -14,6 +17,13 @@ from backend.db.users import get_user_by_username
 from backend.game.boats import BOAT_PRICES
 from backend.game.rewards import coins_for_place
 from backend.tests.conftest import login
+
+
+def test_server_boat_list_matches_the_game_yachts() -> None:
+    yachts_ts = Path(__file__).resolve().parents[2] / "frontend" / "src" / "game" / "sim" / "yachts.ts"
+    game_ids = set(re.findall(r'^  id: "(\w+)",$', yachts_ts.read_text(), flags=re.MULTILINE))
+    assert "sprint20" in game_ids
+    assert game_ids == set(BOAT_PRICES)
 
 
 async def _login_new(client, create_user, auth_headers, name: str = "sam") -> int:
@@ -80,6 +90,15 @@ async def test_every_boat_is_free_to_sail(client, create_user, auth_headers) -> 
     wallet = (await chosen.json())["data"]["wallet"]
     assert wallet["selected"] == "racer40"
     assert wallet["coins"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sprint_20_sportboat_is_in_the_shop(client, create_user, auth_headers) -> None:
+    await _login_new(client, create_user, auth_headers)
+    assert BOAT_PRICES["sprint20"] == 0
+    chosen = await client.post("/api/shop/select", json={"boat_id": "sprint20"}, headers=auth_headers)
+    assert chosen.status == 200
+    assert (await chosen.json())["data"]["wallet"]["selected"] == "sprint20"
 
 
 @pytest.mark.asyncio
