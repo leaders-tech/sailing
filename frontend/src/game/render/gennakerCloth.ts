@@ -37,7 +37,7 @@ const SHAPE_PULL = 20;
  * way from the same patch of the designed shape. Without it a fold made while flogging or gybing
  * can stay stuck in a filled sail, and the sail looks tangled.
  */
-const UNTANGLE_PULL = 220;
+const UNTANGLE_PULL = 400;
 /** Depth of the designed belly as a fraction of the foot length. */
 const BELLY = 0.22;
 // The drawn mesh has twice the simulated resolution: in-between points come from a smooth
