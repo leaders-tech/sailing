@@ -15,6 +15,7 @@ import { BOT_SKILLS, BotSkipper, type BotEntry } from "./sim/bot";
 import { createFloatState, Hydrostatics, type FloatState } from "./sim/buoyancy";
 import { Course } from "./sim/course";
 import { clamp, DEG } from "./sim/math";
+import { addedWaveResistance } from "./sim/resistance";
 import { waveLoads } from "./sim/seaway";
 import type { WindField } from "./sim/wind";
 import { yachtById, type YachtSpec } from "./sim/yachts";
@@ -128,14 +129,15 @@ export class Fleet {
   }
 
   /** Physics and tactics for every bot. Returns the bots that finished this step. */
-  simulate(wind: WindField, time: number, dt: number, waterHeight: (x: number, z: number, depth?: number) => number): BotFinish[] {
+  simulate(wind: WindField, time: number, dt: number, waterHeight: (x: number, z: number, depth?: number) => number, seaHs = 0): BotFinish[] {
     const finished: BotFinish[] = [];
     const waveTravel = wind.baseDir + Math.PI;
     this.bots.forEach((bot, index) => {
       const b = bot.skipper.boat;
       const w = wind.sample(b.x, b.z, time);
       const l = waveLoads(bot.spec, b.x, b.z, b.heading, waveTravel, waterHeight);
-      bot.skipper.update(w.fromDir, w.speed, dt, time, { waveForce: l.surge, waveSway: l.sway, waveYaw: l.yaw });
+      const waveDrag = addedWaveResistance(bot.spec, seaHs, b.heading, waveTravel);
+      bot.skipper.update(w.fromDir, w.speed, dt, time, { waveForce: l.surge, waveSway: l.sway, waveYaw: l.yaw, waveDrag });
       const c = bot.skipper.course;
       if (c.finished && !bot.reported) {
         bot.reported = true;

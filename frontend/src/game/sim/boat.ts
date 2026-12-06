@@ -10,6 +10,7 @@ Body frame: f = forward, r = starboard (right). Heel > 0 means starboard side do
 import { clamp, DEG, lerp, smoothstep, wrapPi } from "./math";
 import { boardAirStep, hikingArm } from "./board";
 import { rollGyradius } from "./hull";
+import { boardResistance, hullResistance, keelInducedDrag } from "./resistance";
 import type { SailSpec, YachtSpec } from "./yachts";
 
 const RHO_AIR = 1.2;
@@ -300,6 +301,8 @@ export interface StepExtras {
   waveForce?: number;
   /** Sideways push from the waves, N (+ = to starboard). */
   waveSway?: number;
+  /** Added resistance in waves, N (pushes against the motion). See resistance.ts addedWaveResistance. */
+  waveDrag?: number;
   /** Turning moment from the waves, N·m (+ = bow to starboard). See seaway.ts. */
   waveYaw?: number;
   /**
@@ -310,21 +313,8 @@ export interface StepExtras {
   wet?: number;
 }
 
-/**
- * Wave-making drag as a share of the boat's weight at Froude number `froude`.
- * A displacement hull makes a bow and a stern wave as long as the hull near hull speed (Fn ~ 0.4);
- * past that it has to climb its own bow wave, and the drag rises like a wall. Planing and slim
- * catamaran hulls (waveDragCap) get a soft cap instead and can go much faster.
- */
-export function waveDragShare(spec: YachtSpec, froude: number): number {
-  const f = Math.abs(froude);
-  if (spec.waveDragCap) {
-    const raw = 7.3 * Math.pow(f, 6);
-    return (raw * spec.waveDragCap) / (raw + spec.waveDragCap);
-  }
-  const over = Math.max(0, f - 0.4);
-  return 7.3 * Math.pow(f, 6) + 90 * over * over;
-}
+/** Wave-making drag share and the rest of the water resistance live in resistance.ts. */
+export { waveDragShare } from "./resistance";
 
 /** Hull speed of a displacement yacht, m/s (Froude number 0.4, about 1.34·√LWL in feet and knots). */
 export function hullSpeed(spec: YachtSpec): number {
@@ -385,12 +375,13 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   const wet = clamp(extras.wet ?? 1, 0, 1);
 
   // Hull resistance: skin friction plus wave-making drag that climbs steeply near hull speed.
-  const froude = Math.abs(s.u) / Math.sqrt(G * spec.lwl);
-  const friction = 0.5 * RHO_WATER * spec.wettedArea * 0.0042 * s.u * Math.abs(s.u);
-  const waveDrag = waveDragShare(spec, froude) * m * G * Math.sign(s.u);
-  const heelDrag = 1 + 0.6 * Math.sin(Math.abs(s.heel)); // heeled hulls drag more
+  // Hull resistance like real water (resistance.ts): ITTC friction on hull, keel and rudder,
+  // residuary wave drag that climbs steeply near hull speed, more when heeled. The board keeps
+  // its own simple arcade drag. Added resistance in waves comes from the caller (seaway).
+  const resistance = spec.board ? boardResistance(spec, s.u, s.heel) : hullResistance(spec, s.u, s.heel);
   const asternDrag = s.u < 0 ? 2.5 : 1; // a blunt transom pushes a lot of water going backwards
-  let fwd = sail.forward - (friction + waveDrag) * heelDrag * asternDrag * wet + (extras.waveForce ?? 0) * wet;
+  const seaDrag = (extras.waveDrag ?? 0) * Math.sign(s.u);
+  let fwd = sail.forward - resistance * asternDrag * wet - seaDrag * wet + (extras.waveForce ?? 0) * wet;
 
   // Keel: lifting foil against leeway, plus cross-flow drag that matters at low speed.
   const keelAngle = Math.atan2(s.v, Math.max(Math.abs(s.u), 0.3));
@@ -401,7 +392,9 @@ export function stepBoat(spec: YachtSpec, s: BoatState, c: BoatControls, windFro
   const keelLift = -0.5 * RHO_WATER * spec.keelArea * keelClAlpha * Math.sin(keelAoa) * speed * speed * keelEff;
   const crossFlow = -0.5 * RHO_WATER * 2.2 * 1.0 * s.v * Math.abs(s.v) * wet;
   let side = sail.side + keelLift + crossFlow - 60 * s.v * wet + (extras.waveSway ?? 0) * wet;
-  fwd -= Math.abs(keelLift) * Math.abs(Math.sin(keelAoa)) * 0.25; // induced drag from leeway
+  // Induced drag from leeway: the price of the keel's side force.
+  if (spec.board) fwd -= Math.abs(keelLift) * Math.abs(Math.sin(keelAoa)) * 0.25;
+  else fwd -= keelInducedDrag(spec, keelLift, speed) * Math.sign(s.u || 1);
 
   // Motor thrust. Going ahead, the propeller blows water over the rudder (prop wash), so the
   // rudder still steers at low speed. Wash speed² comes from actuator-disc theory (T = ½ρA·Vw²)

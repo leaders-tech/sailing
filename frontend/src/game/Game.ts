@@ -25,6 +25,7 @@ import { createFloatState, Hydrostatics } from "./sim/buoyancy";
 import { hullOffsets, hullShape, type HullShape } from "./sim/hull";
 import { apparentWind, createBoatState, depowerEase, hullSpeed, idealSheet, sailPitchMoment, sailRollDamping, stepBoat, vmgToWind, type BoatControls, type SailForces, type SailState } from "./sim/boat";
 import { boardLanding } from "./sim/board";
+import { addedWaveResistance } from "./sim/resistance";
 import { isPitchpole, RightingCrew } from "./sim/capsize";
 import { Course, customCourse, windwardLeewardCourse, type Line, type Mark, type RacePhase, type Rounding } from "./sim/course";
 import { approach, clamp, DEG, KNOT, wrap360, wrapPi } from "./sim/math";
@@ -853,6 +854,7 @@ export class Game {
       }
       this.forces = stepBoat(this.spec, b, this.controls, this.windNow.fromDir, this.windNow.speed, PHYSICS_DT, {
         waveForce: loads.surge,
+        waveDrag: addedWaveResistance(this.spec, this.waves.hs, b.heading, this.wind.baseDir + Math.PI),
         waveSway: loads.sway,
         waveYaw: this.waveYaw,
         wet: grip,
@@ -873,7 +875,7 @@ export class Game {
     }
 
     if (this.fleet) {
-      for (const f of this.fleet.simulate(this.wind, this.time, dt, this.waterHeight)) {
+      for (const f of this.fleet.simulate(this.wind, this.time, dt, this.waterHeight, this.waves.hs)) {
         if (!this.course.finished) this.say(`${f.name} has finished.`);
         if (this.room) this.onEvent?.({ type: "botFinished", index: f.index, seconds: f.seconds });
       }

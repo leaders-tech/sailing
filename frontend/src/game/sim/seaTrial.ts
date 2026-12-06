@@ -9,6 +9,7 @@ Copy it to measure another motion (yaw, speed) in a seaway.
 import { apparentWind, createBoatState, depowerEase, idealSheet, sailPitchMoment, sailRollDamping, stepBoat, type BoatControls, type SailForces } from "./boat";
 import { boardLanding } from "./board";
 import { createFloatState, Hydrostatics } from "./buoyancy";
+import { addedWaveResistance } from "./resistance";
 import { isPitchpole } from "./capsize";
 import { DEG, KNOT } from "./math";
 import { waterGrip, waveLoads } from "./seaway";
@@ -90,6 +91,7 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
     if (fl.landing > 0) boardLanding(spec, s);
     if (fl.landing > 0 && spec.board) landings++;
     const grip = waterGrip(fl.wet);
+    const waveDrag = opts.calm ? 0 : addedWaveResistance(spec, waves.hs, s.heading, Math.PI);
     const loads = waveLoads(spec, s.x, s.z, s.heading, Math.PI, wh);
     for (let k = 0; k < frame / physics - 1e-6; k++) {
       const aw = apparentWind(s, 0, wind);
@@ -98,7 +100,7 @@ export function seaTrial(spec: YachtSpec, windKn: number, twaDeg: number, second
       c.gennakerSheet = idealSheet(aw.awF, aw.awR, spec.gennaker);
       const err = s.heading - twaDeg * DEG;
       c.rudder = Math.max(-0.5, Math.min(0.5, -err * 2 - s.yawRate * 1.5));
-      const f = stepBoat(spec, s, c, 0, wind, physics, { waveForce: loads.surge, waveSway: loads.sway, waveYaw: loads.yaw, wet: grip });
+      const f = stepBoat(spec, s, c, 0, wind, physics, { waveForce: loads.surge, waveSway: loads.sway, waveYaw: loads.yaw, wet: grip, waveDrag });
       forces = s.capsized ? null : f;
     }
     if (t > 20) {

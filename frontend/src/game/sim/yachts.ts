@@ -87,7 +87,8 @@ export interface YachtSpec {
   mass: number; // kg
   /** Metacentric height, m: initial stability. */
   gm: number;
-  wettedArea: number; // m²
+  /** Whole wetted surface, m²: canoe body plus both faces of keel and rudder. */
+  wettedArea: number;
   keelArea: number; // m²
   rudderArea: number; // m²
   rudderX: number; // m, negative = aft of centre
@@ -219,7 +220,7 @@ export const SPRINT_20: YachtSpec = {
   price: 0,
   stats: { speed: 9, upwind: 6, stability: 6, handling: 8 },
   // Flat, light planing hull: once it is on the plane the wave drag hardly grows.
-  waveDragCap: 0.038,
+  waveDragCap: 0.045,
   depowerHeelDeg: 20,
   hullColor: 0x2f6db5,
   stripeColor: 0xf4f4f0,
@@ -420,7 +421,7 @@ export const CAT_20: YachtSpec = {
   hulls: 2,
   hullSpacing: 2.3,
   hullBeam: 0.5,
-  waveDragCap: 0.045,
+  waveDragCap: 0.055,
   depowerHeelDeg: 6,
   hullColor: 0xf4f4f0,
   stripeColor: 0x0f8f8a,
@@ -431,7 +432,7 @@ export const CAT_20: YachtSpec = {
   mass: 420,
   // Initial stiffness: each hull is far from the centre. rightingArm() caps it once a hull flies.
   gm: 11,
-  wettedArea: 5.2,
+  wettedArea: 6,
   keelArea: 0.36,
   rudderArea: 0.3,
   rudderX: -2.8,
